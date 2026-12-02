@@ -67,6 +67,125 @@ test("`ws log <id>` run through the agent's shell counts the same way", async ()
   assert.equal(r.ws, "beta")
 })
 
+test("only a `ws log` the shell would run files a session; the same words in a search or a message don't", async () => {
+  // Commands that mention the command without running it.
+  for (const cmd of [
+    'grep -rn "ws log alpha" docs/',
+    'grep -rn "then run ws log alpha" docs/',
+    "grep -n ws log alpha notes.md",
+    'git commit -m "docs: say when to run ws log alpha"',
+    'echo "next: ws log alpha"; ls',
+    "cat > HOWTO.md <<EOF\nRun this when you stop:\nws log alpha \"what you did\"\nEOF",
+    // Inline code that only looks like it opens a heredoc: the quoted script stays one word.
+    "node -e 'const cmds = [\n  \"cat > f.md <<EOF\",\n  \"x; ws log alpha y\",\n]\nconsole.log(cmds)'",
+    "python3 -c 'n = 3\nprint(1 << n)\nprint(\"then; ws log alpha\")'",
+  ]) assert.deepEqual(cap.logCommandIds(cmd), [], cmd)
+  // Commands that run it.
+  for (const [cmd, ids] of [
+    ['ws log alpha "Wired the export job."', ["alpha"]],
+    ['cd /srv/site && ws log alpha "note" 2>&1 | tail -1', ["alpha"]],
+    ['ws log "alpha" "note"', ["alpha"]],
+    ['npm test; WS_ROOT=/data/ws ~/.local/bin/ws log alpha "note"', ["alpha"]],
+    ["cat > notes.md <<EOF\nws log beta \"not this one\"\nEOF\nws log alpha \"after the heredoc\"", ["alpha"]],
+    ["ws log alpha \"$(cat <<'EOF'\nThe note; it mentions ws log beta too.\nEOF\n)\"", ["alpha"]],
+    ['for f in a b; do ws log alpha "$f"; done', ["alpha"]],
+    // A shift in inline code is not a heredoc, so the real call after it still counts.
+    ["node -e 'console.log(1 << n)'\nws log alpha \"after the script\"", ["alpha"]],
+    ["cat <<EOF\nEOF\nws log alpha \"after an empty heredoc\"", ["alpha"]],
+    ['ws log alpha "one" && ws log beta "two"', ["alpha", "beta"]],
+  ]) assert.deepEqual(cap.logCommandIds(cmd), ids, cmd)
+
+  // A session that only searched for the words goes to the inbox, not under alpha.
+  const r = await end("s-grep-0001", await transcript("grep", [
+    { name: "Bash", input: { command: 'grep -rn "then run ws log alpha" docs/ | head' } },
+    { name: "Edit", input: { file_path: path.join(hub, "notes.md") } },
+  ]))
+  assert.equal(r.action, "inbox")
+  assert.ok((await inboxSessions()).includes("s-grep-0001"))
+  assert.ok(!(await logsOf("alpha")).some((l) => l.session === "s-grep-0001"))
+})
+
+test("a Codex command is read out of its JSON or JavaScript wrapping before it is checked", async () => {
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ cmd: 'ws log alpha "note"', workdir: "/srv/site" })), ['ws log alpha "note"'])
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ command: ["bash", "-lc", 'cd /srv/site && ws log alpha "note"'] })), ['cd /srv/site && ws log alpha "note"'])
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ command: ["ws", "log", "alpha", "note"] })), ["ws log alpha note"])
+  const js = 'const r = await tools.exec_command({cmd:"rg \\"ws log beta\\" docs; ws log alpha \\"note\\"",max_output_tokens:200});\ntext(await tools.exec_command({"cmd":"ls"}))'
+  assert.deepEqual(cap.codexCommands(js), ['rg "ws log beta" docs; ws log alpha "note"', "ls"])
+  assert.deepEqual(cap.codexCommands('{"duration_ms":2000}'), [])
+  // A patch is file content: a line of it that reads like a call was never run, whether the
+  // patch is the whole input or a string inside JavaScript.
+  const patch = '*** Begin Patch\n*** Add File: run.js\n+tools.exec_command({cmd:"ws log alpha \\"x\\""})\n*** End Patch'
+  assert.deepEqual(cap.codexCommands(patch), [])
+  assert.deepEqual(cap.codexCommands(`text(await tools.apply_patch(${JSON.stringify(patch)}));\ntext(await tools.exec_command({cmd:"ls"}))`), ["ls"])
+
+  // End to end: one session ran it, the other only searched for it.
+  const codex = async (name, input, callName = "exec") => {
+    const file = path.join(tmp, `${name}.jsonl`)
+    await fs.writeFile(file, jl(
+      { timestamp: at(120_000), type: "session_meta", payload: { id: name } },
+      { timestamp: at(110_000), payload: { type: "item_completed", item: { type: "UserMessage" } } },
+      { timestamp: at(100_000), payload: { type: "custom_tool_call", name: "apply_patch", input: `*** Begin Patch\n*** Update File: ${path.join(hub, "notes.md")}\n@@\n+x\n*** End Patch` } },
+      { timestamp: at(90_000), payload: { type: callName === "exec" ? "custom_tool_call" : "function_call", name: callName, [callName === "exec" ? "input" : "arguments"]: input } },
+      { timestamp: at(60_000), payload: { type: "item_completed", item: { type: "UserMessage" } } },
+    ))
+    return file
+  }
+  const endCodex = (session, file) => cap.captureSession({ tool: "codex", session_id: session, transcript_path: file, cwd: hub })
+  await store.appendLog("alpha", { summary: "Codex wired the import job.", via: "agent" })
+  const ran = await endCodex("s-cx-ran-0001", await codex("cx-ran", 'text(await tools.exec_command({cmd:"ws log alpha \\"Codex wired the import job.\\"",max_output_tokens:200}));'))
+  assert.equal(ran.ws, "alpha")
+  const searched = await endCodex("s-cx-grep-0001", await codex("cx-grep", JSON.stringify({ cmd: 'rg -n "then run ws log alpha" docs' }), "exec_command"))
+  assert.equal(searched.action, "inbox")
+  const patched = await endCodex("s-cx-patch-0001", await codex("cx-patch", `text(await tools.apply_patch(${JSON.stringify(patch)}));`))
+  assert.equal(patched.action, "inbox")
+})
+
+test("a session stays with the workstream it started in when that workstream is marked done before it ends", async () => {
+  const dir = path.join(tmp, "launch")
+  await fs.mkdir(dir, { recursive: true })
+  await store.createWorkstream("launch", { title: "Launch", cwd: dir })
+  const started = (session) => cap.startContext({ tool: "claude", session_id: session, cwd: dir })
+  const edit = { name: "Edit", input: { file_path: path.join(dir, "index.html") } }
+
+  // Started while the workstream was live; marked done (from the board, another session, or
+  // this one) without a note; then the session ends.
+  assert.match(await started("s-done-0001"), /belongs to workstream "launch"/)
+  await store.updateWorkstream("launch", { status: "done" })
+  const r = await end("s-done-0001", await transcript("done-mid", [edit]), dir)
+  assert.equal(r.ws, "launch")
+  assert.ok(!(await inboxSessions()).includes("s-done-0001"))
+
+  // Resumed later and ended again: still the same workstream's session.
+  await started("s-done-0001")
+  const again = await end("s-done-0001", await transcript("done-mid", [edit, { name: "Edit", input: { file_path: path.join(dir, "about.html") } }]), dir)
+  assert.equal(again.ws, "launch")
+
+  // A session that starts after it was marked done is not claimed, and one that started in
+  // it is let go once the workstream is archived or moved to another folder.
+  assert.equal(await started("s-done-0002"), "")
+  assert.equal((await end("s-done-0002", await transcript("after-done", [edit]), dir)).action, "inbox")
+  await store.updateWorkstream("launch", { status: "active" })
+  await started("s-done-0003")
+  await started("s-done-0004")
+  await store.updateWorkstream("launch", { status: "archived" })
+  assert.equal((await end("s-done-0003", await transcript("archived-mid", [edit]), dir)).action, "inbox")
+  await store.updateWorkstream("launch", { status: "done", cwd: path.join(tmp, "moved") })
+  assert.equal((await end("s-done-0004", await transcript("moved-mid", [edit]), dir)).action, "inbox")
+
+  // The record is this machine's own: it sits with the queue (never synced), and writing it
+  // is not a change that starts a sync.
+  await store.updateWorkstream("launch", { status: "active", cwd: dir })
+  store.clearDirty()
+  await started("s-done-0005")
+  assert.equal(store.isDirty(), false)
+  assert.ok((await fs.readdir(path.join(process.env.WS_ROOT, "queue", "started"))).length > 0)
+  assert.deepEqual(await (await import("../lib/summarize.mjs")).listQueue(), [])
+  // A session id that isn't a plain name writes nothing anywhere.
+  assert.match(await started("../../escape"), /belongs to workstream "launch"/)
+  await assert.rejects(fs.access(path.join(process.env.WS_ROOT, "escape.json")))
+  await assert.rejects(fs.access(path.join(process.env.WS_ROOT, "queue", "escape.json")))
+})
+
 test("notes logged to two workstreams, or only items added, still go to the inbox", async () => {
   await pause()
   await store.appendLog("alpha", { summary: "Two-way note A.", via: "agent" })

@@ -325,6 +325,37 @@ test("F19: retrying an interrupted assign fills a placeholder and still queues a
   assert.equal((await store.getWorkstream("site")).logs.filter((l) => l.session === "inbox-row-5").length, 1)
 })
 
+test("an assign whose summary can't be queued keeps the inbox row, and the retry doesn't log twice", async () => {
+  const t = await transcript("noqueue")
+  const file = path.join(cap.INBOX_DIR, "2026-11-22_claude_r6.md")
+  await fs.writeFile(file, matter.stringify("\nF\n", { session: "inbox-row-6", tool: "claude", title: "F", ended: "2026-11-22T11:00:00Z", transcript: t }))
+  const row = (await cap.listInbox()).find((r) => r.session === "inbox-row-6")
+  // The queue file's name is taken by a folder, so the job can't be written.
+  const job = path.join(sum.QUEUE_DIR, `${store.sessionTag("inbox-row-6")}.json`)
+  await fs.mkdir(path.join(job, "in-the-way"), { recursive: true })
+  await assert.rejects(cap.assignInbox(row, "site"), /summary couldn't be queued .* row was kept/)
+  await fs.access(file) // still in the inbox
+  const logged = () => store.getWorkstream("site").then((w) => w.logs.filter((l) => l.session === "inbox-row-6"))
+  assert.equal((await logged()).length, 1)
+  // Once the queue works again, assigning the same row finishes from the log it already wrote.
+  await fs.rm(job, { recursive: true })
+  const again = (await cap.listInbox()).find((r) => r.session === "inbox-row-6")
+  assert.equal(await cap.assignInbox(again, "site"), (await logged())[0].file)
+  assert.equal((await logged()).length, 1)
+  assert.ok((await sum.listQueue()).some((j) => j.session === "inbox-row-6"))
+  await assert.rejects(fs.access(file))
+  await fs.rm((await sum.listQueue()).find((j) => j.session === "inbox-row-6").file)
+})
+
+test("an assign with no model configured, or no transcript, still goes through", async () => {
+  // No transcript recorded on the row: nothing to queue, nothing to fail.
+  await fs.writeFile(path.join(cap.INBOX_DIR, "2026-11-23_claude_r7.md"), matter.stringify("\nG\n", { session: "inbox-row-7", tool: "claude", title: "G", ended: "2026-11-23T11:00:00Z" }))
+  const row = (await cap.listInbox()).find((r) => r.session === "inbox-row-7")
+  await cap.assignInbox(row, "site")
+  assert.ok(!(await cap.listInbox()).some((r) => r.session === "inbox-row-7"))
+  assert.ok(!(await sum.listQueue()).some((j) => j.session === "inbox-row-7"))
+})
+
 test("F01 (round 3): accepting a draft that was replaced leaves the newer draft untouched", async () => {
   const shown = await draft("acc-5", { add: [{ text: "Add a sitemap", waiting: null }] })
   const newer = await draft("acc-5", { add: [{ text: "Add a robots.txt", waiting: null }] })

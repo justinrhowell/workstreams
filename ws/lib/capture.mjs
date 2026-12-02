@@ -9,6 +9,7 @@ import { loadGeminiSession, partText, wsToolName, isGeminiInjected } from "./gem
 import * as store from "./store.mjs"
 const { parseMd } = store
 import * as summarize from "./summarize.mjs"
+import { resolveTranscript, lineBatches } from "./transcript.mjs"
 
 export const INBOX_DIR = path.join(store.ROOT, "inbox")
 export const IGNORE_FILE = path.join(store.ROOT, "ignore.txt")
@@ -22,19 +23,29 @@ const MIN_TOOL_CALLS = 3
 
 const PATCH_RE = /\*\*\* (?:Update|Add|Delete) File: ([^\n"\\]+)/g
 
+// A transcript that is gone reads as an empty session, as it always did. One that is there
+// but can't be read to the end (damaged, no permission, compressed with nothing to
+// decompress it) gives what was read before the error, with the reason in `unreadable`, so
+// the caller can say so instead of treating a long session as one where nothing happened.
 export async function readTranscript(tool, transcriptPath, sessionId) {
   const info = { title: null, started: null, ended: null, userTurns: 0, toolCalls: 0, files: new Set(), wsCalls: [], logCalls: [], logTargets: [], interactive: true }
-  let text = ""
-  try { text = await fs.readFile(transcriptPath, "utf-8") } catch { return finish(info) }
-  if (tool === "gemini") { parseGemini(text, info); return finish(info) }
-  for (const line of text.split("\n")) {
-    if (!line) continue
-    let d
-    try { d = JSON.parse(line) } catch { continue }
-    const ts = d.timestamp
-    if (ts) { info.started ??= ts; info.ended = ts }
-    if (tool === "claude") parseClaude(d, info)
-    else parseCodex(d, info)
+  const file = await resolveTranscript(transcriptPath)
+  if (!file) return finish(info)
+  try {
+    if (tool === "gemini") { parseGemini(await fs.readFile(file, "utf-8"), info); return finish(info) }
+    for await (const batch of lineBatches(file)) {
+      for (const line of batch) {
+        if (!line) continue
+        let d
+        try { d = JSON.parse(line) } catch { continue }
+        const ts = d.timestamp
+        if (ts) { info.started ??= ts; info.ended = ts }
+        if (tool === "claude") parseClaude(d, info)
+        else parseCodex(d, info)
+      }
+    }
+  } catch (e) {
+    return finish({ ...info, unreadable: `${store.tildify(file)}: ${e.message}` })
   }
   if (tool === "codex" && !info.title) info.title = await codexTitle(sessionId)
   return finish(info)
@@ -65,12 +76,54 @@ export function shellWrites(cmd, files) {
 
 // Which workstream a `ws log` call names. A session's own notes say where it belongs, so
 // the ids are kept: the MCP tool's `id`, or the word after `ws log` in a shell command.
-const CLI_LOG_RE = /(?:^|[\s;&|(])ws log\s+["']?([a-z0-9][a-z0-9-]*)/g
+// Only a `ws log` the shell would run counts: at the start of a command (the start of a
+// line, or after ; & | ( {), not the same words inside a quoted string or a heredoc body.
+// `grep -rn "ws log site"` and a commit message that mentions the command file nothing.
+// A heredoc counts only with its closing line. "<<" followed by a word is also a shift in
+// inline code (1 << n) and can sit in a quoted script; taking those for a heredoc with no
+// end would drop the rest of the command, closing quotes included.
+const HEREDOC_BODY_RE = /(?<!<)<<-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=\n|$)/g
+const BARE_ID = /^[a-z0-9][a-z0-9-]*$/
+const CLI_LOG_RE = /(?:^|[\n;&|({])[ \t]*(?:(?:then|do|else|time|exec|command)[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*(?:[^\s;&|(){}`]*\/)?ws[ \t]+log[ \t]+([a-z0-9][a-z0-9-]*)(?![^\s;&|)}`])/g
+export function logCommandIds(cmd) {
+  const text = String(cmd ?? "")
+    // A heredoc's body goes; the rest of its opening line and the line after it stay.
+    .replace(HEREDOC_BODY_RE, (_m, _q, _tag, rest) => `${rest}\n`)
+    // A quoted string is one word: kept when it is just an id (ws log "site" "note"), else emptied.
+    .replace(QUOTED_RE, (q) => (BARE_ID.test(q.slice(1, -1)) ? q.slice(1, -1) : '""'))
+  return [...text.matchAll(CLI_LOG_RE)].map((m) => m[1])
+}
 function logTarget(info, id) {
   if (store.isId(id)) info.logTargets.push(id)
 }
 function cliLogTargets(info, cmd) {
-  for (const m of String(cmd).matchAll(CLI_LOG_RE)) logTarget(info, m[1])
+  for (const id of logCommandIds(cmd)) logTarget(info, id)
+}
+// Codex records a shell command inside something else: JSON arguments ({"cmd": "..."}, or
+// {"command": ["bash", "-lc", "..."]}), or JavaScript that calls tools.exec_command({cmd: "..."}).
+// The command text has to come out of those quotes before it is read as a command.
+const JS_CMD_RE = /(?:"cmd"|\bcmd)\s*:\s*("(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')/g
+const unquoteJs = (lit) => {
+  if (lit[0] === '"') { try { return JSON.parse(lit) } catch {} }
+  return lit.slice(1, -1).replace(/\\(n|[\s\S])/g, (_m, c) => (c === "n" ? "\n" : c))
+}
+// A patch is file content, whichever call carries it (apply_patch itself, or JavaScript that
+// passes the patch as a string): a line of it that reads like a command was never run.
+const PATCH_BODY_RE = /\*\*\* Begin Patch[\s\S]*?(?:\*\*\* End Patch|$)/g
+export function codexCommands(input) {
+  const text = String(input ?? "").replace(PATCH_BODY_RE, "")
+  let args = null
+  try { args = JSON.parse(text) } catch {}
+  if (args && typeof args === "object") {
+    const c = args.cmd ?? args.command
+    if (typeof c === "string") return [c]
+    if (Array.isArray(c) && c.every((x) => typeof x === "string")) {
+      // ["bash", "-lc", "<script>"]: the script is the command; anything else is one command's words.
+      return [/(^|\/)(ba|z|da)?sh$/.test(c[0] || "") && /^-[a-z]*c$/.test(c[1] || "") && c.length >= 3 ? c[2] : c.join(" ")]
+    }
+    return []
+  }
+  return [...text.matchAll(JS_CMD_RE)].map((m) => unquoteJs(m[1]))
 }
 const argId = (v) => {
   if (v && typeof v === "object") return v.id
@@ -123,7 +176,7 @@ function parseCodex(d, info) {
     for (const m of input.matchAll(PATCH_RE)) info.files.add(m[1].trim())
     shellWrites(input, info.files)
     if (/\bws (item|log)\b/.test(input)) info.wsCalls.push(input.slice(0, 200))
-    if (/\bws log\b/.test(input)) { info.logCalls.push(input.slice(0, 4000)); cliLogTargets(info, input) }
+    if (/\bws log\b/.test(input)) { info.logCalls.push(input.slice(0, 4000)); for (const c of codexCommands(input)) cliLogTargets(info, c) }
   }
 }
 
@@ -224,6 +277,55 @@ export function logTargetOf(list, targets = []) {
   return list.find((w) => w.id === ids[0]).status === "archived" ? null : ids[0]
 }
 
+// Which workstream claimed a session when it started. A workstream marked done while a
+// session runs (from the board, another session, or this one) no longer claims its folder,
+// and without this the session would end in the inbox. Kept on this machine only, beside
+// the summary queue, which sync never carries; a record outlives the session's end because
+// a resumed session ends again.
+const STARTED_DIR = path.join(store.ROOT, "queue", "started")
+const STARTED_KEEP_MS = 30 * 24 * 3600 * 1000
+// A session id is the tool's own (a UUID); anything that isn't a plain name is not recorded.
+const startedFile = (session) => {
+  const tag = store.sessionTag(String(session))
+  return /^[A-Za-z0-9._-]+$/.test(tag) && !/^\.+$/.test(tag) ? path.join(STARTED_DIR, `${tag}.json`) : null
+}
+
+// Plain writes, not the store's: this is not a change to sync, and a start hook that
+// can't write it must still give the session its note.
+async function recordStart(session, wsId) {
+  if (!session) return
+  try {
+    const file = startedFile(session)
+    if (!file) return
+    await fs.mkdir(STARTED_DIR, { recursive: true })
+    await fs.writeFile(file, JSON.stringify({ session, ws: wsId, at: new Date().toISOString() }) + "\n")
+    // Records older than a month go, checked at most once a day (the start hook stays fast).
+    const swept = path.join(STARTED_DIR, ".swept")
+    const last = await fs.stat(swept).then((st) => st.mtimeMs, () => 0)
+    if (Date.now() - last < 24 * 3600 * 1000) return
+    await fs.writeFile(swept, "")
+    for (const f of await fs.readdir(STARTED_DIR)) {
+      if (!f.endsWith(".json")) continue
+      const p = path.join(STARTED_DIR, f)
+      try { if (Date.now() - (await fs.stat(p)).mtimeMs > STARTED_KEEP_MS) await fs.rm(p, { force: true }) } catch {}
+    }
+  } catch {}
+}
+
+// The recorded workstream still counts while it is the same one in the same place: it
+// exists, isn't archived, and its folder still holds the session's.
+async function startedIn(list, session, cwd) {
+  if (!session) return null
+  let rec
+  const file = startedFile(session)
+  if (!file) return null
+  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
+  if (rec?.session !== session) return null
+  const w = list.find((x) => x.id === rec.ws)
+  if (!w || w.status === "archived" || !w.cwd || !path.isAbsolute(w.cwd) || !under(cwd, w.cwd)) return null
+  return w.id
+}
+
 // Ranked guesses for inbox rows.
 export function suggest(list, { cwd, title, files }) {
   const words = new Set(String(title || "").toLowerCase().match(/[a-z0-9]{4,}/g) || [])
@@ -302,12 +404,16 @@ export async function captureSession(args) {
   return r
 }
 
-async function queueSummary(job) {
-  try {
-    if (!job.transcript || !(await summarize.llmConfig())) return
-    await summarize.enqueue(job)
-    if (process.env.WS_NO_SPAWN !== "1") summarize.spawnDrain()
-  } catch {}
+// Nothing to queue without a transcript or a model: that is not a failure. A queue file that
+// can't be written is one. The session-end hook lets it pass (a hook never fails a session);
+// `strict` callers get the error.
+async function queueSummary(job, { strict = false } = {}) {
+  try { if (!job.transcript || !(await summarize.llmConfig())) return } catch { return }
+  try { await summarize.enqueue(job) } catch (e) {
+    if (strict) throw e
+    return
+  }
+  try { if (process.env.WS_NO_SPAWN !== "1") summarize.spawnDrain() } catch {}
 }
 
 async function captureSessionInner({ tool, session_id, transcript_path, cwd, reason, wsId }) {
@@ -317,11 +423,16 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   if (transcript_path && /\/subagents\/|\/agent-[^/]*\.jsonl$/.test(transcript_path)) return { action: "skip", why: "subagent" }
   cwd = cwd || process.cwd()
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
-  const byFolder = matchWorkstream(list, cwd, wsId).link
+  // A live workstream that claims the folder decides; else the one that claimed this session when it started.
+  const byFolder = matchWorkstream(list, cwd, wsId).link || (await startedIn(list, session_id, cwd))
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
   const t = await readTranscript(tool, transcript_path, session_id)
+  // Not silent: the reason is kept where hook problems go. What was read before the error
+  // still counts below; a transcript that failed before its first line leaves only this
+  // line, since an entry with no title and no content is what the size rule keeps out.
+  if (t.unreadable) await fs.appendFile(path.join(store.ROOT, "hook-errors.log"), `${new Date().toISOString()} ${tool} end: transcript not read in full: ${t.unreadable}\n`).catch(() => {})
   if (t.subagent) return { action: "skip", why: "subagent" }
   // The folder (or WS_ID) decides first; a session no folder claims goes where it logged its notes.
   const link = byFolder || logTargetOf(list, t.logTargets)
@@ -471,8 +582,15 @@ export async function assignInbox(entry, wsId, summary) {
       })
     }
     // Queued before the row is removed, so an interruption anywhere leaves the row to retry.
-    // Re-queueing is harmless (one queue file per session).
-    if (placeholder) await queueSummary({ ws: wsId, session: meta.session, tool: meta.tool, transcript: meta.transcript, log: logFile })
+    // Re-queueing is harmless (one queue file per session). If the queue can't be written the
+    // row stays too: without it nothing would ever ask for this log's summary again.
+    if (placeholder) {
+      try {
+        await queueSummary({ ws: wsId, session: meta.session, tool: meta.tool, transcript: meta.transcript, log: logFile }, { strict: true })
+      } catch (e) {
+        throw new Error(`The session is logged under ${wsId}, but its summary couldn't be queued (${e.message}). The inbox row was kept: assign it again to retry.`)
+      }
+    }
     await fs.rm(file, { force: true })
     return logFile
   })
@@ -550,10 +668,11 @@ async function pendingDrafts(wsId) {
   try { return (await fs.readdir(store.proposalsDir(wsId))).filter((f) => f.endsWith(".md")).length } catch { return 0 }
 }
 
-async function startContextInner({ cwd, wsId }) {
+async function startContextInner({ cwd, wsId, session_id }) {
   const list = await store.listWorkstreams({ logs: false })
   const { link, candidates } = matchWorkstream(list, cwd || process.cwd(), wsId)
   if (link) {
+    await recordStart(session_id, link)
     const w = list.find((x) => x.id === link)
     const open = (await store.readOpen(link)).items.filter((i) => !i.done)
     const shown = open.slice(0, 8).map((i) => `  ${i.id} ${i.text.length > 110 ? i.text.slice(0, 107) + "…" : i.text}`)

@@ -107,7 +107,7 @@ The summarizer runs as a detached process started by the hooks, so its API key v
 | `ignore.txt` | One folder per line. Sessions there that no workstream claims are dropped instead of going to the inbox. `ws inbox ignore <n> --cwd` adds to it |
 | `procedures/<name>.md` | Reusable instructions for a kind of work, with `{{vars}}`. Name one in a workstream's `procedure:` |
 | `eval/cases/*.json`, `eval/floors.json` | Your summarizer eval cases and pass floors (format at the top of `ws/lib/eval.mjs`) |
-| `hook-errors.log` | Hooks never fail a session. If one hits an error, it lands here |
+| `hook-errors.log` | Hooks never fail a session. If one hits an error, it lands here. So does a transcript that was there but couldn't be read to the end |
 
 ## A workstream's settings
 

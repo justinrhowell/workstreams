@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { ROOT_PROBLEM } from "@/ws/lib/store.mjs"
+import { ROOT_PROBLEM, isDirty, clearDirty } from "@/ws/lib/store.mjs"
+import { kick } from "@/ws/lib/sync.mjs"
 
 export async function json<T>(fn: () => Promise<T>) {
   // Same rule as the CLI: a relative WS_ROOT would read a different folder per process.
@@ -67,5 +68,14 @@ export async function writeJson<T>(req: Request, fn: (body: any) => Promise<T>) 
   const denied = writeGuard(req)
   if (denied) return denied
   const body = await req.json().catch(() => ({}))
-  return json(() => fn(body))
+  try { return await json(() => fn(body)) } finally { afterWrite() }
+}
+
+// A change made on the board goes out to the other machines like one made from the CLI or
+// an agent: a sync starts a few seconds later (nothing happens when sync is off). Every
+// route that changes data goes through writeJson, so this is the one place.
+function afterWrite() {
+  if (!isDirty()) return
+  clearDirty()
+  try { kick({ delayMs: 3000 }) } catch {}
 }

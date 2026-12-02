@@ -13,6 +13,7 @@ const { parseMd } = store
 import { loadConfig } from "./config.mjs"
 import { claudeDir, codexDir, geminiDir } from "./paths.mjs"
 import { loadGeminiSession, partText } from "./gemini.mjs"
+import { resolveTranscript, lineBatches } from "./transcript.mjs"
 
 export const QUEUE_DIR = path.join(store.ROOT, "queue")
 export const PROPOSALS_DIR = path.join(store.ROOT, "proposals")
@@ -69,12 +70,13 @@ export async function findTranscript(tool, session) {
       try { ents = await fs.readdir(dir, { withFileTypes: true }) } catch { return null }
       for (const e of ents) {
         const f = path.join(dir, e.name)
-        if (e.isFile() && e.name.endsWith(`${session}.jsonl`)) return f
+        // Codex compresses older sessions in place and later moves them to archived_sessions/.
+        if (e.isFile() && (e.name.endsWith(`${session}.jsonl`) || e.name.endsWith(`${session}.jsonl.zst`))) return f
         if (e.isDirectory() && depth < 3) { const r = await walk(f, depth + 1); if (r) return r }
       }
       return null
     }
-    return walk(path.join(codexDir(), "sessions"), 0)
+    return (await walk(path.join(codexDir(), "sessions"), 0)) || walk(path.join(codexDir(), "archived_sessions"), 3)
   }
   return null
 }
@@ -290,10 +292,12 @@ const INJECTED = /^\s*(<session_context>|<environment_context>|<user_instruction
 const turn = (who, text, n) => `${who}: ${redactClip(String(text), n).replace(/\s*[\r\n]+\s*/g, " ").trim()}`
 
 export async function digestTranscript(tool, file) {
-  const raw = await fs.readFile(file, "utf-8")
+  // Where the transcript is now (Codex renames and moves old ones); a missing file fails
+  // on the path it was recorded under.
+  const src = (await resolveTranscript(file)) ?? file
   const lines = []
   if (tool === "gemini") {
-    for (const m of loadGeminiSession(raw).messages) {
+    for (const m of loadGeminiSession(await fs.readFile(src, "utf-8")).messages) {
       if (m.type === "user") {
         const t = partText(m.content)
         const u = INJECTED.test(t) ? "" : userText(t)
@@ -305,7 +309,8 @@ export async function digestTranscript(tool, file) {
       }
     }
   }
-  for (const line of tool === "gemini" ? [] : raw.split("\n")) {
+  // Read as a stream: a long session's file can be larger than one string can hold.
+  for await (const batch of tool === "gemini" ? [] : lineBatches(src)) for (const line of batch) {
     if (!line) continue
     let d
     try { d = JSON.parse(line) } catch { continue }

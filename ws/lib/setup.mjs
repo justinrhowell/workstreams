@@ -315,7 +315,8 @@ async function linkState(target) {
 // The skill that saves a session's changes to ws (`/park`). Claude Code reads skills from
 // <config>/skills/<name>/SKILL.md. Setup only ever creates it: a skills folder that is a
 // link is managed somewhere else (another checkout), and a `park` that is already there is
-// the person's own, so both are left alone. Uninstall removes only a copy identical to ours.
+// the person's own, so both are left alone. Uninstall removes only a copy identical to ours,
+// and never one inside a linked skills folder (whoever manages that folder put it there).
 export const SKILL = path.join(PKG, "skills", "park", "SKILL.md")
 export const skillTarget = (env = process.env) => path.join(claudeDir(env), "skills", "park", "SKILL.md")
 export async function skillState(env = process.env) {
@@ -325,7 +326,9 @@ export async function skillState(env = process.env) {
   const linked = (await lstat(skills))?.isSymbolicLink()
   const there = await lstat(dir)
   if (!there) return { kind: linked ? "managed" : "none", target }
-  if (there.isSymbolicLink()) return { kind: "theirs", target }
+  if (linked || there.isSymbolicLink()) return { kind: "theirs", target }
+  // An empty folder holds nobody's skill (an install that stopped after creating it).
+  if (there.isDirectory() && !(await fs.readdir(dir)).length) return { kind: "none", target }
   const [mine, cur] = await Promise.all([fs.readFile(SKILL), fs.readFile(target).catch(() => null)])
   return { kind: cur && mine.equals(cur) ? "ours" : "theirs", target }
 }

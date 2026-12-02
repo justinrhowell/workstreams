@@ -198,6 +198,18 @@ test("the /park skill: added only where nothing is there, and only our own copy 
   await fs.symlink(elsewhere, path.join(c.home, ".claude", "skills"))
   assert.match(await run(c.env), /skills folder is a link .* nothing was added/)
   assert.deepEqual(await fs.readdir(elsewhere), [])
+  // A copy someone put in the linked folder by hand, identical to ours, is theirs to remove.
+  await fs.mkdir(path.join(elsewhere, "park"))
+  await fs.writeFile(path.join(elsewhere, "park", "SKILL.md"), ours)
+  assert.match(await run(c.env), /you already have one .* left as is/)
+  await run(c.env, runUninstall)
+  assert.equal(await fs.readFile(path.join(elsewhere, "park", "SKILL.md"), "utf-8"), ours)
+
+  // An empty park folder (an install that stopped half-way) is filled, not skipped for ever.
+  const e = await fakeHome("home-skill-empty")
+  await fs.mkdir(path.dirname(skill(e.env)), { recursive: true })
+  assert.match(await run(e.env), /claude \/park skill: add /)
+  assert.equal(await fs.readFile(skill(e.env), "utf-8"), ours)
 
   // --no-skill and --dry-run write nothing; without Claude Code there is nothing to add.
   const d = await fakeHome("home-skill-off")

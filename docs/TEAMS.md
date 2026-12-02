@@ -26,8 +26,9 @@ Two rules of thumb keep them apart:
 
 ## One copy each
 
-- **Everyone installs their own.** Clone the repo, `npm --prefix ws ci`, `ws setup`. Each person's
-  data folder is private to them.
+- **Everyone installs their own.** Clone the repo, then `npm --prefix ws ci` and
+  `node ws/bin/ws.mjs setup` (setup is what puts `ws` on your PATH). Each person's data folder is
+  private to them.
 - **Don't share one data folder between people.** Session logs record which machine wrote them, not
   which person, and the "waiting on me" view assumes one owner. Sync ([SYNC.md](SYNC.md)) is for
   one person's machines.
@@ -62,8 +63,9 @@ On a team, treat `llm.url` as a decision, not a default:
 ## What ws doesn't do
 
 - **It doesn't make two machines behave the same.** It syncs your work state. An agent's own
-  memory, skills, settings and hooks still differ per machine. The resume prompt lists any source
-  file that isn't on the machine you are on.
+  memory, skills, settings and hooks still differ per machine. With sync on, the resume prompt
+  lists a source whose folder isn't on the machine you are on; a file missing from a folder that
+  is there still stops the prompt as a broken pointer.
 - **It doesn't decide what an agent may do without asking.** That belongs in your repo's rules or
   hooks. One pattern that works with ws: have the agent record a question as an item waiting on you
   and carry on with its default, then read `ws waiting --me`.

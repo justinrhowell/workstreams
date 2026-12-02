@@ -9,6 +9,7 @@ import { loadGeminiSession, partText, wsToolName, isGeminiInjected } from "./gem
 import * as store from "./store.mjs"
 const { parseMd } = store
 import * as summarize from "./summarize.mjs"
+import { resolveTranscript, lineBatches } from "./transcript.mjs"
 
 export const INBOX_DIR = path.join(store.ROOT, "inbox")
 export const IGNORE_FILE = path.join(store.ROOT, "ignore.txt")
@@ -22,19 +23,29 @@ const MIN_TOOL_CALLS = 3
 
 const PATCH_RE = /\*\*\* (?:Update|Add|Delete) File: ([^\n"\\]+)/g
 
+// A transcript that is gone reads as an empty session, as it always did. One that is there
+// but can't be read to the end (damaged, no permission, compressed with nothing to
+// decompress it) gives what was read before the error, with the reason in `unreadable`, so
+// the caller can say so instead of treating a long session as one where nothing happened.
 export async function readTranscript(tool, transcriptPath, sessionId) {
   const info = { title: null, started: null, ended: null, userTurns: 0, toolCalls: 0, files: new Set(), wsCalls: [], logCalls: [], logTargets: [], interactive: true }
-  let text = ""
-  try { text = await fs.readFile(transcriptPath, "utf-8") } catch { return finish(info) }
-  if (tool === "gemini") { parseGemini(text, info); return finish(info) }
-  for (const line of text.split("\n")) {
-    if (!line) continue
-    let d
-    try { d = JSON.parse(line) } catch { continue }
-    const ts = d.timestamp
-    if (ts) { info.started ??= ts; info.ended = ts }
-    if (tool === "claude") parseClaude(d, info)
-    else parseCodex(d, info)
+  const file = await resolveTranscript(transcriptPath)
+  if (!file) return finish(info)
+  try {
+    if (tool === "gemini") { parseGemini(await fs.readFile(file, "utf-8"), info); return finish(info) }
+    for await (const batch of lineBatches(file)) {
+      for (const line of batch) {
+        if (!line) continue
+        let d
+        try { d = JSON.parse(line) } catch { continue }
+        const ts = d.timestamp
+        if (ts) { info.started ??= ts; info.ended = ts }
+        if (tool === "claude") parseClaude(d, info)
+        else parseCodex(d, info)
+      }
+    }
+  } catch (e) {
+    return finish({ ...info, unreadable: `${store.tildify(file)}: ${e.message}` })
   }
   if (tool === "codex" && !info.title) info.title = await codexTitle(sessionId)
   return finish(info)
@@ -412,6 +423,9 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
   const t = await readTranscript(tool, transcript_path, session_id)
+  // Not silent: the session is still filed from what could be read, and the reason is kept
+  // where hook problems go.
+  if (t.unreadable) await fs.appendFile(path.join(store.ROOT, "hook-errors.log"), `${new Date().toISOString()} ${tool} end: transcript not read in full: ${t.unreadable}\n`).catch(() => {})
   if (t.subagent) return { action: "skip", why: "subagent" }
   // The folder (or WS_ID) decides first; a session no folder claims goes where it logged its notes.
   const link = byFolder || logTargetOf(list, t.logTargets)

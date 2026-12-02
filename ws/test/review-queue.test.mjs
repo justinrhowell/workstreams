@@ -71,10 +71,15 @@ test("a close whose own reason says the work wasn't done is unverified", () => {
   }
   // Only an action that wasn't carried out, or a defect in the present tense, counts.
   const notDone = ["Tests were not run.", "It could not be verified on staging.", "The deploy is still broken", "Not yet fixed", "the page still fails to load",
-    "The form submits now, but the confirmation email was not sent.", "The email was not sent before the deadline"]
+    "The form submits now, but the confirmation email was not sent.", "The email was not sent before the deadline",
+    // A "now" or "initially" elsewhere in the clause excuses nothing.
+    "The email is now drafted and was not sent.", "The deploy is still broken now.", "Initially drafted, and was not sent", "It used to fail and was not fixed",
+    "The email was not sent and the draft is now in Drafts", "The script is not working any more", "The check is not passing now",
+    "The fix described earlier was not deployed"]
   const done = ["0 failed, 12 passed.", "Fixed the failing test and deployed.", "The nav was broken at 375px; fixed and verified", "2 failing tests now pass",
     "The build did not work before; it does now", "The duplicate email is never sent now", "The link is no longer broken",
-    "Previously the page was not tested on mobile; this session tested it at 375px and it passes."]
+    "Previously the page was not tested on mobile; this session tested it at 375px and it passes.",
+    "The tests that were not passing now pass", "The sync was not working and now works", "The job did not run at first; rerun and green", "The reminder is not sent any more"]
   for (const s of notDone) assert.equal(sum.reasonSaysNotDone(s), true, s)
   for (const s of done) assert.equal(sum.reasonSaysNotDone(s), false, s)
 })
@@ -93,6 +98,33 @@ test("the session-start note says how many drafts wait, and never quotes one", a
   assert.match(await cap.startContext({ cwd: site }), /3 drafted session summaries/)
   await fs.rm(path.join(store.proposalsDir("site"), "broken.md"))
   for (const s of ["note-1", "note-2"]) await sum.rejectProposal((await sum.listProposals("site")).find((p) => p.session === s))
+})
+
+test("a draft written on another machine is accepted here: its log is found by name", async () => {
+  const p = await draft("other-machine", {})
+  // The drafting machine keeps its data somewhere else, so the stored path doesn't exist here.
+  const { data, content } = store.parseMd(await fs.readFile(p.file, "utf-8"))
+  const far = `/home/someone/data/ws/site/log/${path.basename(p.log)}`
+  await fs.writeFile(p.file, store.stringifyMd(content, { ...data, log: far }))
+  const moved = (await sum.listProposals("site")).find((x) => x.session === "other-machine")
+  assert.equal(moved.log, far)
+  const r = await sum.acceptProposal(moved)
+  assert.deepEqual(r.skipped, [])
+  assert.match(await fs.readFile(p.log, "utf-8"), /DRAFT-WORDING model summary\./)
+  assert.equal((await sum.listProposals("site")).some((x) => x.session === "other-machine"), false)
+})
+
+test("rejecting a draft and ignoring an inbox row count as changes to sync", async () => {
+  const p = await draft("to-reject", {})
+  store.clearDirty()
+  await sum.rejectProposal(p)
+  assert.equal(store.isDirty(), true, "reject")
+  await fs.mkdir(cap.INBOX_DIR, { recursive: true })
+  const row = path.join(cap.INBOX_DIR, "2026-01-02_row.md")
+  await fs.writeFile(row, store.stringifyMd("\n(auto) untitled\n", { session: "row", tool: "claude", cwd: path.join(tmp, "nowhere") }))
+  store.clearDirty()
+  await cap.ignoreInbox((await cap.listInbox()).find((e) => e.file === row))
+  assert.equal(store.isDirty(), true, "ignore")
 })
 
 test("ws_review lists and shows drafts as unreviewed text", async () => {

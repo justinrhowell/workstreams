@@ -96,6 +96,27 @@ test("merge: decisions renumber, and a supersede that points at a renumbered one
   assert.match(text, /- \[superseded by T-D3\] T-D1 old/)
 })
 
+test("merge: a chain renumbered at both ends keeps pointing at our own decision, and theirs is left alone", () => {
+  const head = "# Decisions: T\n<!-- managed by ws; change with `ws decide` -->\n"
+  const base = `${head}<!-- next: 1 -->\n`
+  const chain = (first, second) => `${head}<!-- next: 3 -->\n\n- [active] T-D2 ${second} (2026-11-23)\n\n## Superseded\n\n- [superseded by T-D2] T-D1 ${first} (2026-11-22)\n`
+  // Both ends of our chain collide with two unrelated decisions of theirs.
+  const flat = `${head}<!-- next: 3 -->\n\n- [active] T-D1 their one (2026-11-22)\n- [active] T-D2 their two (2026-11-23)\n`
+  let { text, renames } = mergeDecisionsText(base, chain("my first", "my second"), flat)
+  assert.deepEqual(renames, [["T-D2", "T-D3"], ["T-D1", "T-D4"]])
+  assert.match(text, /- \[superseded by T-D3\] T-D4 my first/)
+  assert.match(text, /- \[active\] T-D3 my second/)
+  assert.match(text, /- \[active\] T-D1 their one/)
+  assert.match(text, /- \[active\] T-D2 their two/)
+  // Both machines wrote a chain under the same two IDs: each keeps its own pointer.
+  ;({ text, renames } = mergeDecisionsText(base, chain("my first", "my second"), chain("their first", "their second")))
+  assert.deepEqual(renames, [["T-D2", "T-D3"], ["T-D1", "T-D4"]])
+  assert.match(text, /- \[superseded by T-D2\] T-D1 their first/)
+  assert.match(text, /- \[active\] T-D2 their second/)
+  assert.match(text, /- \[superseded by T-D3\] T-D4 my first/)
+  assert.match(text, /- \[active\] T-D3 my second/)
+})
+
 test("merge: WORKSTREAM.md takes one-sided field changes and unions sources", () => {
   const base = "---\nid: t\nstatus: active\nsources: []\n---\n\nBrief.\n"
   const ours = "---\nid: t\nstatus: waiting\nwaiting_on: Ana\nsources:\n  - path: ~/a.md\n---\n\nBrief.\n"
@@ -284,6 +305,22 @@ test("paths: a stored path maps to this machine's folder and back", async () => 
   assert.equal(other, path.join(os.homedir(), "Desktop/project2"), "only whole path segments match")
 })
 
+test("paths: a mapping whose target is a full path inside the home folder maps back too", async () => {
+  const home = path.join(tmp, "home-m")
+  const here = path.join(home, "src", "proj")
+  await fs.mkdir(here, { recursive: true })
+  const root = path.join(tmp, "paths-abs")
+  await fs.mkdir(root, { recursive: true })
+  await fs.writeFile(path.join(root, "config.json"), JSON.stringify({ sync: { machine: "server", shares: [] }, paths: { "~/Desktop/proj": here } }))
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const s = await import(${JSON.stringify(STORE)}); console.log(JSON.stringify([s.expand("~/Desktop/proj/a.md"), s.tildify(${JSON.stringify(path.join(here, "b.md"))}), s.tildify(${JSON.stringify(path.join(home, "notes.md"))})]))`],
+  { encoding: "utf-8", env: { ...process.env, WS_ROOT: root, HOME: home, USERPROFILE: home } })
+  const [inPath, outPath, other] = JSON.parse(r.stdout)
+  assert.equal(inPath, path.join(here, "a.md"))
+  assert.equal(outPath, "~/Desktop/proj/b.md")
+  assert.equal(other, "~/notes.md", "a path outside the mapping is still shortened")
+})
+
 test("compose lists sources from another machine instead of failing", async () => {
   const remote = await bare("compose")
   const a = await machine("cmp-a", { remote })
@@ -296,6 +333,10 @@ test("compose lists sources from another machine instead of failing", async () =
   assert.match(out, /Not on this machine \(cmp-a\), so skipped:/)
   assert.match(out, /STATUS\.md \(status\)/)
   assert.match(out, /the project folder/)
+  // The usual case for a project not cloned here: the parent exists, the project doesn't.
+  a.okWs("set", "c", `cwd=${path.join(tmp, "not-cloned-here")}`)
+  await fs.writeFile(wsFile, (await fs.readFile(wsFile, "utf-8")).replace(/sources:\n(?:  .*\n)+/, "sources: []\n"))
+  assert.match(a.okWs("prompt", "c", "--no-copy"), /Not on this machine \(cmp-a\), so skipped:\n- the project folder .*not-cloned-here/)
 })
 
 test("sync is off until config.json sets it up, and hooks honour WS_CAPTURE=0", async () => {

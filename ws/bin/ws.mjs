@@ -19,9 +19,6 @@ import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
 
-// The version of this checkout, so machines that sync can be compared (`ws version`).
-const VERSION = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8")).version
-
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
   ws setup [--claude] [--codex] [--gemini] [--dry-run] [--no-link] [--no-hooks] [--no-mcp]
@@ -914,7 +911,8 @@ try {
   }
   if (cmd !== "hook" && CONFIG.problems.length) console.error(dim(`config.json: ${CONFIG.problems.join("; ")}`))
   if (opt.help || cmd === "help") console.log(HELP)
-  else if (cmd === "version") console.log(VERSION)
+  // Read only when asked: every hook starts this file, and none may fail on a file a pull is rewriting.
+  else if (cmd === "version") console.log(JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8")).version)
   else if (!cmd) await cmdPick()
   else if (cmd === "setup") await cmdSetup()
   else if (cmd === "ls") await cmdLs()

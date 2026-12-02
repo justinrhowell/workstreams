@@ -64,7 +64,10 @@ function mergeRecord(b, o, t, { stateKeys, stronger, textKey = "text" }) {
 
 // Records added on both sides under the same ID with different content: theirs keeps the
 // ID, ours moves to a fresh one. Returns the merged list in a stable order and the renames.
-function mergeRecords(base, ours, theirs, { idOf, renumber, merge }) {
+// The new IDs are chosen before anything is merged, so `repoint` can rewrite what our own
+// records say about each other (a decision's "superseded by") while it is still known which
+// side wrote each pointer: ours are rewritten, theirs never are.
+function mergeRecords(base, ours, theirs, { idOf, renumber, merge, repoint }) {
   // ws never writes two records with one ID; a hand edit that did is left for a person rather
   // than merged (a map by ID would silently keep only one of them).
   for (const [name, list] of [["base", base], ["ours", ours], ["theirs", theirs]]) {
@@ -73,27 +76,31 @@ function mergeRecords(base, ours, theirs, { idOf, renumber, merge }) {
     if (dup) throw new Error(`${dup} appears twice (${name}); fix it by hand`)
   }
   const bm = new Map(base.map((r) => [idOf(r), r]))
-  const om = new Map(ours.map((r) => [idOf(r), r]))
   const tm = new Map(theirs.map((r) => [idOf(r), r]))
+  const clash = (o) => tm.has(idOf(o)) && !bm.has(idOf(o)) && !same(o, tm.get(idOf(o)))
+  const taken = unionLines(ours.map(idOf), theirs.map(idOf)).map((id) => ({ id }))
+  const renames = []
+  for (const o of ours.filter(clash)) {
+    const newId = renumber(taken)
+    renames.push([idOf(o), newId])
+    taken.push({ id: newId })
+  }
+  const newIds = new Map(renames)
+  const mine = (o) => (repoint && newIds.size ? repoint(o, newIds) : o)
+  const moving = new Set(newIds.keys())
+  const om = new Map(ours.map((r) => [idOf(r), r]))
   const out = []
   const moved = []
-  const ids = unionLines(ours.map(idOf), theirs.map(idOf))
-  for (const id of ids) {
+  for (const id of unionLines(ours.map(idOf), theirs.map(idOf))) {
     const b = bm.get(id), o = om.get(id), t = tm.get(id)
-    if (o && t && !b && !same(o, t)) {
+    if (o && moving.has(id)) {
       out.push(t)
-      moved.push(o) // renumbered below, once every taken ID is known
+      moved.push({ ...mine(o), id: newIds.get(id) }) // after every record that keeps its ID
       continue
     }
-    out.push(merge(b, o, t))
+    out.push(merge(b, o && mine(o), t))
   }
-  const renames = []
-  for (const o of moved) {
-    const newId = renumber(out)
-    renames.push([idOf(o), newId])
-    out.push({ ...o, id: newId })
-  }
-  return { records: out, renames }
+  return { records: [...out, ...moved], renames }
 }
 
 export function mergeOpenText(baseText, oursText, theirsText) {
@@ -133,17 +140,13 @@ export function mergeDecisionsText(baseText, oursText, theirsText) {
       next = Math.max(next, ...taken.map((d) => numOf(d.id, "-D") + 1))
       return `${prefix}-D${next++}`
     },
+    // A renumbered decision may be the one another of our decisions points at.
+    repoint: (d, newIds) => (newIds.has(d.superseded_by) ? { ...d, superseded_by: newIds.get(d.superseded_by) } : d),
     merge: (bd, od, td) => mergeRecord(bd, od, td, {
       stateKeys: ["active", "superseded_by"],
       stronger: (x, y) => (!x.active ? x : y),
     }),
   })
-  // A renumbered decision may be the one an older decision points at ("superseded by").
-  const map = new Map(renames)
-  for (const d of records) if (d.superseded_by && map.has(d.superseded_by)) {
-    const local = o.decisions.find((x) => x.superseded_by === d.superseded_by && x.id === d.id)
-    if (local) d.superseded_by = map.get(d.superseded_by)
-  }
   next = Math.max(next, ...records.map((d) => numOf(d.id, "-D") + 1))
   const title = titleOf(oursText, "Decisions") || titleOf(theirsText, "Decisions") || titleOf(baseText, "Decisions")
   return { text: renderDecisions({ next, decisions: records, notes: unionLines(o.notes, t.notes) }, title), renames }

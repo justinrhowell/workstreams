@@ -260,6 +260,55 @@ export function logTargetOf(list, targets = []) {
   return list.find((w) => w.id === ids[0]).status === "archived" ? null : ids[0]
 }
 
+// Which workstream claimed a session when it started. A workstream marked done while a
+// session runs (from the board, another session, or this one) no longer claims its folder,
+// and without this the session would end in the inbox. Kept on this machine only, beside
+// the summary queue, which sync never carries; a record outlives the session's end because
+// a resumed session ends again.
+const STARTED_DIR = path.join(store.ROOT, "queue", "started")
+const STARTED_KEEP_MS = 30 * 24 * 3600 * 1000
+// A session id is the tool's own (a UUID); anything that isn't a plain name is not recorded.
+const startedFile = (session) => {
+  const tag = store.sessionTag(String(session))
+  return /^[A-Za-z0-9._-]+$/.test(tag) && !/^\.+$/.test(tag) ? path.join(STARTED_DIR, `${tag}.json`) : null
+}
+
+// Plain writes, not the store's: this is not a change to sync, and a start hook that
+// can't write it must still give the session its note.
+async function recordStart(session, wsId) {
+  if (!session) return
+  try {
+    const file = startedFile(session)
+    if (!file) return
+    await fs.mkdir(STARTED_DIR, { recursive: true })
+    await fs.writeFile(file, JSON.stringify({ session, ws: wsId, at: new Date().toISOString() }) + "\n")
+    // Records older than a month go, checked at most once a day (the start hook stays fast).
+    const swept = path.join(STARTED_DIR, ".swept")
+    const last = await fs.stat(swept).then((st) => st.mtimeMs, () => 0)
+    if (Date.now() - last < 24 * 3600 * 1000) return
+    await fs.writeFile(swept, "")
+    for (const f of await fs.readdir(STARTED_DIR)) {
+      if (!f.endsWith(".json")) continue
+      const p = path.join(STARTED_DIR, f)
+      try { if (Date.now() - (await fs.stat(p)).mtimeMs > STARTED_KEEP_MS) await fs.rm(p, { force: true }) } catch {}
+    }
+  } catch {}
+}
+
+// The recorded workstream still counts while it is the same one in the same place: it
+// exists, isn't archived, and its folder still holds the session's.
+async function startedIn(list, session, cwd) {
+  if (!session) return null
+  let rec
+  const file = startedFile(session)
+  if (!file) return null
+  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
+  if (rec?.session !== session) return null
+  const w = list.find((x) => x.id === rec.ws)
+  if (!w || w.status === "archived" || !w.cwd || !path.isAbsolute(w.cwd) || !under(cwd, w.cwd)) return null
+  return w.id
+}
+
 // Ranked guesses for inbox rows.
 export function suggest(list, { cwd, title, files }) {
   const words = new Set(String(title || "").toLowerCase().match(/[a-z0-9]{4,}/g) || [])
@@ -357,7 +406,8 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   if (transcript_path && /\/subagents\/|\/agent-[^/]*\.jsonl$/.test(transcript_path)) return { action: "skip", why: "subagent" }
   cwd = cwd || process.cwd()
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
-  const byFolder = matchWorkstream(list, cwd, wsId).link
+  // A live workstream that claims the folder decides; else the one that claimed this session when it started.
+  const byFolder = matchWorkstream(list, cwd, wsId).link || (await startedIn(list, session_id, cwd))
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
@@ -597,10 +647,11 @@ async function pendingDrafts(wsId) {
   try { return (await fs.readdir(store.proposalsDir(wsId))).filter((f) => f.endsWith(".md")).length } catch { return 0 }
 }
 
-async function startContextInner({ cwd, wsId }) {
+async function startContextInner({ cwd, wsId, session_id }) {
   const list = await store.listWorkstreams({ logs: false })
   const { link, candidates } = matchWorkstream(list, cwd || process.cwd(), wsId)
   if (link) {
+    await recordStart(session_id, link)
     const w = list.find((x) => x.id === link)
     const open = (await store.readOpen(link)).items.filter((i) => !i.done)
     const shown = open.slice(0, 8).map((i) => `  ${i.id} ${i.text.length > 110 ? i.text.slice(0, 107) + "…" : i.text}`)

@@ -127,6 +127,52 @@ test("a Codex command is read out of its JSON or JavaScript wrapping before it i
   assert.equal(searched.action, "inbox")
 })
 
+test("a session stays with the workstream it started in when that workstream is marked done before it ends", async () => {
+  const dir = path.join(tmp, "launch")
+  await fs.mkdir(dir, { recursive: true })
+  await store.createWorkstream("launch", { title: "Launch", cwd: dir })
+  const started = (session) => cap.startContext({ tool: "claude", session_id: session, cwd: dir })
+  const edit = { name: "Edit", input: { file_path: path.join(dir, "index.html") } }
+
+  // Started while the workstream was live; marked done (from the board, another session, or
+  // this one) without a note; then the session ends.
+  assert.match(await started("s-done-0001"), /belongs to workstream "launch"/)
+  await store.updateWorkstream("launch", { status: "done" })
+  const r = await end("s-done-0001", await transcript("done-mid", [edit]), dir)
+  assert.equal(r.ws, "launch")
+  assert.ok(!(await inboxSessions()).includes("s-done-0001"))
+
+  // Resumed later and ended again: still the same workstream's session.
+  await started("s-done-0001")
+  const again = await end("s-done-0001", await transcript("done-mid", [edit, { name: "Edit", input: { file_path: path.join(dir, "about.html") } }]), dir)
+  assert.equal(again.ws, "launch")
+
+  // A session that starts after it was marked done is not claimed, and one that started in
+  // it is let go once the workstream is archived or moved to another folder.
+  assert.equal(await started("s-done-0002"), "")
+  assert.equal((await end("s-done-0002", await transcript("after-done", [edit]), dir)).action, "inbox")
+  await store.updateWorkstream("launch", { status: "active" })
+  await started("s-done-0003")
+  await started("s-done-0004")
+  await store.updateWorkstream("launch", { status: "archived" })
+  assert.equal((await end("s-done-0003", await transcript("archived-mid", [edit]), dir)).action, "inbox")
+  await store.updateWorkstream("launch", { status: "done", cwd: path.join(tmp, "moved") })
+  assert.equal((await end("s-done-0004", await transcript("moved-mid", [edit]), dir)).action, "inbox")
+
+  // The record is this machine's own: it sits with the queue (never synced), and writing it
+  // is not a change that starts a sync.
+  await store.updateWorkstream("launch", { status: "active", cwd: dir })
+  store.clearDirty()
+  await started("s-done-0005")
+  assert.equal(store.isDirty(), false)
+  assert.ok((await fs.readdir(path.join(process.env.WS_ROOT, "queue", "started"))).length > 0)
+  assert.deepEqual(await (await import("../lib/summarize.mjs")).listQueue(), [])
+  // A session id that isn't a plain name writes nothing anywhere.
+  assert.match(await started("../../escape"), /belongs to workstream "launch"/)
+  await assert.rejects(fs.access(path.join(process.env.WS_ROOT, "escape.json")))
+  await assert.rejects(fs.access(path.join(process.env.WS_ROOT, "queue", "escape.json")))
+})
+
 test("notes logged to two workstreams, or only items added, still go to the inbox", async () => {
   await pause()
   await store.appendLog("alpha", { summary: "Two-way note A.", via: "agent" })

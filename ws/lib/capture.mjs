@@ -79,7 +79,10 @@ export function shellWrites(cmd, files) {
 // Only a `ws log` the shell would run counts: at the start of a command (the start of a
 // line, or after ; & | ( {), not the same words inside a quoted string or a heredoc body.
 // `grep -rn "ws log site"` and a commit message that mentions the command file nothing.
-const HEREDOC_BODY_RE = /(?<!<)<<-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?=\n|$)|$)/g
+// A heredoc counts only with its closing line. "<<" followed by a word is also a shift in
+// inline code (1 << n) and can sit in a quoted script; taking those for a heredoc with no
+// end would drop the rest of the command, closing quotes included.
+const HEREDOC_BODY_RE = /(?<!<)<<-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n(?:[\s\S]*?\n)??[ \t]*\2(?=\n|$)/g
 const BARE_ID = /^[a-z0-9][a-z0-9-]*$/
 const CLI_LOG_RE = /(?:^|[\n;&|({])[ \t]*(?:(?:then|do|else|time|exec|command)[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*(?:[^\s;&|(){}`]*\/)?ws[ \t]+log[ \t]+([a-z0-9][a-z0-9-]*)(?![^\s;&|)}`])/g
 export function logCommandIds(cmd) {

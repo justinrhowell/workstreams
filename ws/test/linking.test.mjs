@@ -76,6 +76,9 @@ test("only a `ws log` the shell would run files a session; the same words in a s
     'git commit -m "docs: say when to run ws log alpha"',
     'echo "next: ws log alpha"; ls',
     "cat > HOWTO.md <<EOF\nRun this when you stop:\nws log alpha \"what you did\"\nEOF",
+    // Inline code that only looks like it opens a heredoc: the quoted script stays one word.
+    "node -e 'const cmds = [\n  \"cat > f.md <<EOF\",\n  \"x; ws log alpha y\",\n]\nconsole.log(cmds)'",
+    "python3 -c 'n = 3\nprint(1 << n)\nprint(\"then; ws log alpha\")'",
   ]) assert.deepEqual(cap.logCommandIds(cmd), [], cmd)
   // Commands that run it.
   for (const [cmd, ids] of [
@@ -86,6 +89,9 @@ test("only a `ws log` the shell would run files a session; the same words in a s
     ["cat > notes.md <<EOF\nws log beta \"not this one\"\nEOF\nws log alpha \"after the heredoc\"", ["alpha"]],
     ["ws log alpha \"$(cat <<'EOF'\nThe note; it mentions ws log beta too.\nEOF\n)\"", ["alpha"]],
     ['for f in a b; do ws log alpha "$f"; done', ["alpha"]],
+    // A shift in inline code is not a heredoc, so the real call after it still counts.
+    ["node -e 'console.log(1 << n)'\nws log alpha \"after the script\"", ["alpha"]],
+    ["cat <<EOF\nEOF\nws log alpha \"after an empty heredoc\"", ["alpha"]],
     ['ws log alpha "one" && ws log beta "two"', ["alpha", "beta"]],
   ]) assert.deepEqual(cap.logCommandIds(cmd), ids, cmd)
 

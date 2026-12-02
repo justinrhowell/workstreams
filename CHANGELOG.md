@@ -4,6 +4,20 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.4.1 — 2026-12-02
+
+Fixes for changes that were recorded late, in the wrong place, or not at all. With sync, update every machine and rebuild the board (`ws board --rebuild`).
+
+### Fixed
+- **A change made on the board starts a sync**, like a change from the CLI or an agent. It used to wait for the next sync from another trigger.
+- **A data folder reached through a link counts as changed.** With `$WS_ROOT` (or `~/.local/share/ws`) pointing at another disk through a symlink, adding, closing or editing an item and changing a status never started a sync; they went out only with the next session or the timer.
+- **Only a `ws log` the shell would run files a session.** A session outside any workstream's folder is filed under the workstream it logged its notes to. The words `ws log <id>` inside a search, a commit message, an `echo` or a heredoc counted as such a note. They no longer do: the command has to stand where a command starts. Codex commands are read out of their JSON or JavaScript wrapping first.
+- **A session stays with the workstream it started in** when that workstream is marked done or parked before the session ends (from the board, another session, or the session itself without a note). It used to land in the inbox. A session that starts after the change is not claimed, and an archived or moved workstream lets its sessions go.
+- **Assigning an inbox row keeps the row when its summary can't be queued.** The row was removed anyway, and nothing asked for that log's summary again. Assigning the kept row again finishes from the log already written; no second log.
+- **Long transcripts are read.** A transcript larger than about 512 MB read as an empty session and was dropped as one where nothing happened. Transcripts are now read a line at a time (Gemini sessions, which are single small documents, are still read whole).
+- **Codex sessions are found after Codex compresses or archives them.** Codex renames older transcripts to `.jsonl.zst` and later moves them to `archived_sessions/`; a queued summary, `ws inbox relink` or a lookup by session id then found nothing. Reading `.zst` uses Node's zstd (22.15 or later) or the `zstd` program; with neither, the error says so.
+- **A transcript that is there but can't be read to the end is reported** in `hook-errors.log`, and the session is filed from what was read.
+
 ## 0.4.0 — 2026-12-02
 
 ### Added

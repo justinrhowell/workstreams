@@ -1,7 +1,7 @@
 // Workstream store: markdown files on disk.
 // Layout (see docs/ARCHITECTURE.md):  $WS_ROOT/ws/<id>/{WORKSTREAM.md, open.md, log/*.md}
 //                        $WS_ROOT/procedures/<name>.md
-import { promises as fs, constants as fsConstants, readFileSync } from "node:fs"
+import { promises as fs, constants as fsConstants, readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import matter from "gray-matter"
@@ -134,7 +134,16 @@ export function tildify(p) {
 let dirty = false
 export const isDirty = () => dirty
 export const clearDirty = () => { dirty = false }
-const markDirty = (file) => { if (file.startsWith(ROOT + path.sep)) dirty = true }
+// The data folder may be reached through a link (~/.local/share/ws pointing at another disk,
+// /tmp on macOS), and a write is marked with the real path of the file it replaced: both
+// spellings of the folder count. Looked up once the folder exists.
+let realRoot = null
+function underRoot(file) {
+  if (file.startsWith(ROOT + path.sep)) return true
+  if (realRoot === null) { try { realRoot = realpathSync(ROOT) } catch { return false } }
+  return realRoot !== ROOT && file.startsWith(realRoot + path.sep)
+}
+const markDirty = (file) => { if (underRoot(file)) dirty = true }
 // For the few changes made without the write helpers below (a draft or an inbox row deleted,
 // a line appended to ignore.txt): they are changes to sync like any other.
 export const touched = (file) => markDirty(file)

@@ -53,6 +53,8 @@ export const PROC_DIR = path.join(ROOT, "procedures")
 //                 sync some workstreams without the rest (see docs/SYNC.md)
 //   paths         { "<path as stored>": "<path on this machine>" }: prefix rewrites, so a
 //                 workstream whose cwd or sources were written on another machine resolves here
+//   me            the name(s) you go by in "waiting on" ("Dana" or ["Dana", "DK"]), so
+//                 `ws waiting --me` finds your items and "user" is stored under your name
 function readLocal() {
   let raw = {}
   try { raw = JSON.parse(readFileSync(path.join(ROOT, "config.json"), "utf-8")) } catch {}
@@ -66,7 +68,10 @@ function readLocal() {
     .filter(([a, b]) => typeof a === "string" && typeof b === "string" && a && b)
     .map(([a, b]) => [a.replace(/\/+$/, ""), b.replace(/\/+$/, "")])
     .sort((x, y) => y[0].length - x[0].length)
+  const me = (Array.isArray(raw?.me) ? raw.me : [raw?.me])
+    .filter((n) => typeof n === "string" && n.trim() && n.length <= 60 && !/[\r\n@]/.test(n)).map((n) => n.trim().replace(/\s+/g, " "))
   return {
+    me,
     enabled: typeof sync.remote === "string" || shares.length > 0,
     machine: typeof sync.machine === "string" && name.test(sync.machine) ? sync.machine : os.hostname().split(".")[0],
     remote: typeof sync.remote === "string" && sync.remote ? sync.remote : null,
@@ -500,6 +505,20 @@ const renderNotes = (notes = []) => (notes.length ? ["## Notes", "", ...notes, "
 
 // Prefixes are uppercase for new workstreams; lowercase is still read so older data survives.
 const ITEM_RE = /^- \[( |x)\] ([A-Za-z][A-Za-z0-9]*-\d+) (.*)$/
+// The day an item was added, on an indented line under it ("  added: 2026-01-31"). Indented
+// lines belong to the record above them in every version of ws, so a machine on older code
+// keeps the line (and merges it) without knowing what it means.
+const ADDED_RE = /^added: (\d{4}-\d{2}-\d{2})$/
+
+// One spelling per person in "waiting on": no trailing punctuation ("Dana:"), and the words
+// an agent uses for the person it works for ("user", "me") become that person's name when
+// config.json says what it is (`me`).
+export const ME_WORDS = ["me", "myself", "user", "the user", "you"]
+const trimWaiting = (w) => oneLine(w).replace(/[\s:;,.]+$/, "")
+export function normWaiting(w) {
+  const name = trimWaiting(w)
+  return (LOCAL.me[0] && ME_WORDS.includes(name.toLowerCase()) ? LOCAL.me[0] : name) || null
+}
 
 export function parseOpen(text) {
   text = normalizeEol(text)
@@ -518,7 +537,11 @@ export function parseOpen(text) {
     if (!m) {
       if (/^\s*[-*+]\s*\[[^\]]{0,3}\]/.test(line)) { unparsed.push(line); cur = null }
       else if (!line.trim() || MANAGED_LINE.test(line)) {} // blank lines don't end a record
-      else if (cur && /^\s/.test(line)) cur.extra.push(line.trim())
+      else if (cur && /^\s/.test(line)) {
+        const a = !cur.added && line.trim().match(ADDED_RE)
+        if (a) cur.added = a[1]
+        else cur.extra.push(line.trim())
+      }
       else { notes.push(line); cur = null }
       continue
     }
@@ -530,8 +553,8 @@ export function parseOpen(text) {
     const c = m[1] === "x" && rest.match(/ \(closed ([^()]*)\)$/)
     if (c) { closed = c[1] || null; rest = rest.slice(0, -c[0].length) }
     const w = rest.match(/ @waiting:(\S*)$/)
-    if (w) { waiting = w[1].replace(/_/g, " ") || null; rest = rest.slice(0, -w[0].length) }
-    cur = { id: m[2], done: m[1] === "x", text: rest.trim(), waiting, closed, extra: [] }
+    if (w) { waiting = trimWaiting(w[1].replace(/_/g, " ")) || null; rest = rest.slice(0, -w[0].length) }
+    cur = { id: m[2], done: m[1] === "x", text: rest.trim(), waiting, closed, added: null, extra: [] }
     items.push(cur)
   }
   const maxN = Math.max(0, ...items.map((i) => Number(i.id.split("-").pop())))
@@ -545,7 +568,7 @@ function renderItem(i) {
   if (i.waiting) s += ` @waiting:${oneLine(i.waiting).replace(/ /g, "_")}`
   else if (/ ?@waiting:\S*$/.test(text) || (i.done && !i.closed && / \(closed [^)]*\)$/.test(text))) s += " @waiting:"
   if (i.closed) s += ` (closed ${String(i.closed).replace(/[()]/g, "")})`
-  return [s, ...(i.extra || []).map((l) => `  ${l}`)].join("\n")
+  return [s, ...(ADDED_RE.test(`added: ${i.added}`) ? [`  added: ${i.added}`] : []), ...(i.extra || []).map((l) => `  ${l}`)].join("\n")
 }
 
 export function renderOpen({ next, items, notes }, title) {
@@ -724,7 +747,7 @@ export function addItem(id, text, { waiting } = {}) {
   return mutateOpen(id, (state, ws) => {
     text = oneLine(text)
     if (!text) throw new Error("item text is empty")
-    const item = { id: `${ws.prefix}-${state.next}`, done: false, text, waiting: waiting ? oneLine(waiting) : null, closed: null }
+    const item = { id: `${ws.prefix}-${state.next}`, done: false, text, waiting: waiting ? normWaiting(waiting) : null, closed: null, added: today() }
     state.next += 1
     state.items.push(item)
     return item
@@ -775,8 +798,34 @@ export function editItem(id, itemId, { text, waiting }) {
     const item = state.items.find((i) => i.id.toUpperCase() === itemId.toUpperCase())
     if (!item) throw new Error(`${itemId} not found in ${id}`)
     if (text && oneLine(text)) item.text = oneLine(text)
-    if (waiting !== undefined) item.waiting = waiting ? oneLine(waiting) : null
+    if (waiting !== undefined) item.waiting = waiting ? normWaiting(waiting) : null
     return item
+  })
+}
+
+// Items added before ws recorded dates (0.2 and earlier) have none. A session log that lists
+// an item under `added:` says when it was added: the earliest such log dates the item. Items
+// no log mentions stay undated rather than guessed. Returns the IDs it dated.
+export async function backfillItemDates(id) {
+  const logs = await listLogs(id) // oldest first
+  const firstSeen = new Map()
+  for (const l of logs) {
+    const t = Date.parse(l.ended)
+    if (Number.isNaN(t)) continue
+    for (const itemId of Array.isArray(l.added) ? l.added : []) {
+      const key = String(itemId).toUpperCase()
+      if (!firstSeen.has(key)) firstSeen.set(key, dayOf(new Date(t)))
+    }
+  }
+  const undated = (await readOpen(id)).items.filter((i) => !i.added && firstSeen.has(i.id.toUpperCase()))
+  if (!undated.length) return []
+  return mutateOpen(id, (state) => {
+    const dated = []
+    for (const i of state.items) {
+      const day = !i.added && firstSeen.get(i.id.toUpperCase())
+      if (day) { i.added = day; dated.push(i.id) }
+    }
+    return dated
   })
 }
 
@@ -923,7 +972,7 @@ export function sessionTag(id) {
   return hex.length > 14 ? `${hex.slice(0, 8)}-${hex.slice(-6)}` : id
 }
 
+export const dayOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 export function today() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+  return dayOf(new Date())
 }

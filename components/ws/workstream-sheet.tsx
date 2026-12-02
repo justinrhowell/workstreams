@@ -11,7 +11,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
-import { api, ago, type Detail } from "./api"
+import { api, itemAge, ago, type Detail } from "./api"
 import { ProposalCard } from "./review-list"
 import { LoadError, errorText } from "./load-error"
 
@@ -153,6 +153,7 @@ export function WorkstreamSheet({ id, onClose, onCloseFocus, onChange, onError }
                     <span className="flex-1">
                       {i.text}
                       {i.waiting && <span className="ml-1 text-xs text-muted-foreground">· waiting on {i.waiting}</span>}
+                      {i.added && <span className="ml-1 text-xs text-muted-foreground" title={`added ${i.added}`}>· {itemAge(i.added)}</span>}
                     </span>
                     <Button size="sm" variant="ghost" disabled={busy} aria-label={`Close item ${i.id}: ${i.text}`} onClick={() => act({ action: "close", item: i.id }, `Closed ${i.id}`)}>
                       Close

@@ -5,10 +5,11 @@ import * as capture from "@/ws/lib/capture.mjs"
 import * as summarize from "@/ws/lib/summarize.mjs"
 import { compose } from "@/ws/lib/compose.mjs"
 import { search } from "@/ws/lib/search.mjs"
+import { waitingItems, waitingNames, isMe } from "@/ws/lib/waiting.mjs"
 
 export const STALE_DAYS = 7
 
-export type Item = { id: string; done: boolean; text: string; waiting: string | null; closed: string | null }
+export type Item = { id: string; done: boolean; text: string; waiting: string | null; closed: string | null; added: string | null }
 
 const day = (v: unknown) => String(v ?? "").slice(0, 10)
 
@@ -36,13 +37,16 @@ export async function boardData() {
         sessions: w.logs.length as number,
         open: open.length,
         waitingItems: open.filter((i) => i.waiting).length,
+        // Open items waiting on the person whose board this is (counted for live workstreams only).
+        waitingOnMe: ["active", "waiting"].includes(w.status) ? open.filter((i) => i.waiting && waitingNames(i.waiting).some((n: string) => isMe(n))).length : 0,
         proposals: proposals.filter((p: any) => p.ws === w.id).length,
         lastSummary: lastReal ? { day: day(lastReal.ended), tool: lastReal.tool || "", text: String(lastReal.summary).split("\n")[0] } : null,
       }
     }),
   )
   const trash = await store.listTrash()
-  return { workstreams, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
+  const waitingOnMe = workstreams.reduce((n, w) => n + w.waitingOnMe, 0)
+  return { workstreams, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length, waitingOnMe }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
 }
 
 export type Board = Awaited<ReturnType<typeof boardData>>
@@ -122,6 +126,14 @@ export async function searchData(req: Request) {
 }
 
 export type SearchResult = Awaited<ReturnType<typeof searchData>>
+
+// Open items that wait on someone, by person (you first). Closed items are never listed.
+export async function waitingData() {
+  const groups = (await waitingItems()) as { name: string; me: boolean; items: { ws: string; wsTitle: string; id: string; text: string; waiting: string; added: string | null }[] }[]
+  return { groups, meSet: store.LOCAL.me.length > 0, config: store.tildify(`${store.ROOT}/config.json`) as string }
+}
+
+export type Waiting = Awaited<ReturnType<typeof waitingData>>
 
 export async function inboxData() {
   return (await capture.listInbox()).map((r: any) => ({

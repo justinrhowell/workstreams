@@ -1,8 +1,8 @@
 "use client"
 
-import type { Board, Detail, SearchHit, SearchResult } from "@/lib/ws/server"
+import type { Board, Detail, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
 
-export type { Board, Detail, SearchHit, SearchResult }
+export type { Board, Detail, SearchHit, SearchResult, Waiting }
 export type Workstream = Board["workstreams"][number]
 export type InboxRow = { session: string; tool: string; title: string; cwd: string; day: string; turns: number | null; files: number; suggestions: string[] }
 export type Proposal = Detail["proposals"][number]
@@ -26,6 +26,7 @@ export const api = {
   detail: (id: string) => call<Detail>(`/api/ws/${encodeURIComponent(id)}`),
   act: (id: string, body: Record<string, unknown>) => call(`/api/ws/${encodeURIComponent(id)}`, body),
   inbox: () => call<InboxRow[]>("/api/inbox"),
+  waiting: () => call<Waiting>("/api/waiting"),
   inboxAct: (body: Record<string, unknown>) => call("/api/inbox", body),
   review: () => call<Proposal[]>("/api/review"),
   trash: () => call<TrashRow[]>("/api/trash"),
@@ -38,6 +39,14 @@ export function ago(ms: number) {
   if (h < 1) return `${Math.max(1, Math.round(h * 60))}m`
   if (h < 48) return `${Math.round(h)}h`
   return `${Math.round(h / 24)}d`
+}
+
+// "12d" for an item's added date (YYYY-MM-DD); "" when it has none.
+export function itemAge(added: string | null) {
+  const t = added ? Date.parse(`${added}T00:00:00`) : NaN
+  if (Number.isNaN(t)) return ""
+  const d = Math.max(0, Math.floor((Date.now() - t) / 864e5))
+  return d === 0 ? "today" : `${d}d`
 }
 
 export const isStale = (w: { status: string; lastActivity: number }, days: number) =>

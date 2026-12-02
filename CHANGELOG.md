@@ -7,6 +7,8 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 ### Added
 - **Sessions are linked by their notes, not only their folder.** A session that no folder claims (started in a folder several projects share, or with two workstreams on the same folder) is filed under the workstream it logged its notes to with `ws_log` or `ws log`, when every such call names the same one. Before, it went to the inbox while its note sat in the workstream with no session attached. Reading a workstream or adding an item to it is not enough, and the folder (or `WS_ID`) still decides first.
 - **`ws inbox relink [--dry-run]`** files rows already in the inbox the same way: each row whose session logged to one workstream is attached to its own note there and leaves the inbox. Rows whose note or transcript is gone stay.
+- **`ws waiting [WHO] [--me]`**, the `ws_waiting` MCP tool and a "Waiting on" tab on the board: open items across workstreams grouped by the person they wait on, oldest first. `"me"` in config.json (your name, or a list of names) says which of them are yours.
+- **Items record the day they were added** (an indented `added:` line under the item, which older versions keep and merge untouched). `ws show`, `ws_show`, the board and `ws waiting` show how long an item has been open. `ws item dates` dates older items from the session log that first lists them; items no log lists stay undated.
 - **`ws sync`: the same workstreams on several machines** ([docs/SYNC.md](docs/SYNC.md)). The data folder syncs through a git remote you control. Records (`open.md`, `decisions.md`, `WORKSTREAM.md`) merge item by item through a merge driver, so two machines adding items at once never leave conflict markers: the same new ID on both is renumbered and reported, and closes and supersedes are never undone. Syncs run in the background after writes and at session start; `ws sync --install` adds a 2-minute timer. Off until `config.json` sets `sync.remote` or `sync.shares`.
 - **Shares:** workstreams whose ids match a share's patterns live in their own repo (`shares/<name>/`), so a machine can sync some workstreams without the rest.
 - **`paths` in config.json** maps a folder stored by another machine to this machine's, for session matching and sources. A source whose folder doesn't exist on this machine is listed in the resume prompt as "not on this machine" (with sync set up) instead of failing it.
@@ -14,6 +16,7 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 - `WS_CAPTURE=0` leaves a session out of capture (for scheduled, unattended agent runs).
 
 ### Changed
+- **Waiting names are stored with one spelling.** Trailing punctuation is dropped ("Dana:" becomes "Dana"), and "user" or "me" becomes the name in `me` when it is set, so one person no longer appears under several names.
 - **Scripted runs in a workstream's folder are no longer logged by default.** A `claude -p` or `codex exec` run there used to get an empty log entry and a summary draft every time (a review loop that shells out to another agent produced one per round). It is now logged only when the run recorded something in ws itself, was started with `WS_ID`, or sets `WS_CAPTURE=1`.
 
 ### Security

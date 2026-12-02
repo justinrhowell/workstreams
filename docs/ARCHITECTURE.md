@@ -20,7 +20,8 @@ The same "what's still open" list tends to drift across memory notes, status doc
 ```
 $WS_ROOT (default $XDG_DATA_HOME/ws or ~/.local/share/ws; never inside this repo)
 ├── ws/<id>/WORKSTREAM.md   frontmatter: title, status, waiting_on, cwd, sources, procedure, vars, input
-├── ws/<id>/open.md         "- [ ] AB-3 text @waiting:Name"; written only through ws/lib, under a lock
+├── ws/<id>/open.md         "- [ ] AB-3 text @waiting:Name", then indented lines under it ("  added: 2026-01-31"
+│                           and any notes typed by hand); written only through ws/lib, under a lock
 ├── ws/<id>/decisions.md    "- [active] AB-D2 text (date)" + why / rejected / evidence; superseded, never edited
 ├── ws/<id>/log/*.md        one per session: session id, tool, times, files touched, summary
 ├── eval/                   private summarizer eval: cases, transcript copies, floors, reports
@@ -75,6 +76,8 @@ All writers go through `ws/lib`. That way item IDs are allocated once, the `open
 - `ws prompt <id>` copies the prompt for desktop or web apps.
 - The MCP tools (`ws_show`, `ws_compose`, `ws_item_*`, `ws_log`, …) give Claude Code, Codex and Gemini CLI a native way to read and write.
 - `ws find`, the `ws_find` MCP tool and the board's search box share `ws/lib/search.mjs`. It scans the files on each query; there is no index to keep in sync, and at this size a scan takes milliseconds. Every word must match within one record (a workstream, an item, a decision, a session log or an inbox entry). An ID-shaped word like `BG-3` matches whole IDs only, so it doesn't find `BG-30`. Closed items and superseded decisions are included, because finding history is the point, but they rank after current records and every surface labels them (`[closed item]`, `[superseded decision → …]`, a struck-through row on the board). `--current` / `current: true` leaves them out.
+- `ws waiting`, the `ws_waiting` MCP tool and the board's "Waiting on" tab share `ws/lib/waiting.mjs`: open items in active and waiting workstreams, grouped by the person named in `@waiting:`. Notes in brackets or after a colon ("Lee (go-ahead)", "client: final copy") say what is awaited and are not part of the name; "Lee / Sam" lists the item under both. Names are stored with one spelling: trailing punctuation is dropped, and "user" or "me" becomes the name in `me` (config.json) when it is set.
+- Each item records the day it was added on an indented `added:` line. Indented lines under an item have always belonged to it, so a machine running an older version keeps and merges the line without reading it. `ws item dates` dates older items from the session log that first lists them under `added:`; items no log lists stay undated.
 - A "park" or handoff skill in your agent setup can call the same MCP tools to record what a session changed before you switch away.
 
 ## Board

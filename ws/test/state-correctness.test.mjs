@@ -8,6 +8,7 @@ import http from "node:http"
 import path from "node:path"
 import os from "node:os"
 import { fileURLToPath } from "node:url"
+import { spawnSync } from "node:child_process"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
@@ -17,6 +18,7 @@ const store = await import("../lib/store.mjs")
 const { compose } = await import("../lib/compose.mjs")
 const cap = await import("../lib/capture.mjs")
 const sum = await import("../lib/summarize.mjs")
+const { waitingItems } = await import("../lib/waiting.mjs")
 
 const site = path.join(tmp, "site")
 const memDir = path.join(tmp, "mem")
@@ -31,8 +33,9 @@ before(async () => {
   await fs.writeFile(path.join(site, "STATUS.md"), "# Status\n\nNarrative.\n")
   await store.createWorkstream("st", { title: "State test", cwd: site, prefix: "ST" })
   await store.updateWorkstream("st", { sources: [{ path: path.join(memDir, "note.md"), role: "memory" }], mirror: path.join(site, "STATUS.md") })
-  closedId = (await store.addItem("st", `${DEAD_ITEM} should vanish`)).id
-  await store.addItem("st", "Live item stays")
+  // Both wait on someone, so the waiting views would show either one.
+  closedId = (await store.addItem("st", `${DEAD_ITEM} should vanish`, { waiting: "Reviewer" })).id
+  await store.addItem("st", "Live item stays", { waiting: "Reviewer" })
   supersededId = (await store.decide("st", `${DEAD_DEC} old choice`)).decision.id
   await store.decide("st", "Live decision stays", { supersedes: supersededId })
   await store.closeItem("st", closedId)
@@ -109,6 +112,21 @@ test("summarizer input and validation", async () => {
   const open = (await store.readOpen("st")).items.filter((i) => !i.done)
   const p = sum.validateProposal(JSON.stringify({ summary: "x", close: [{ id: closedId, quote: "q q q q q", why: "w" }] }), open, "q q q q q")
   assert.equal(p.close.length + p.unverified.length, 0)
+})
+
+test("waiting views (ws waiting, ws_waiting, the list behind the board's tab)", async () => {
+  // The board's Waiting tab reads this list (lib/ws/server.ts waitingData; its own test is
+  // __tests__/unit/waiting-data.test.ts).
+  clean("waitingItems", JSON.stringify(await waitingItems({ all: true })))
+  const bin = fileURLToPath(new URL("../bin/ws.mjs", import.meta.url))
+  for (const args of [["waiting"], ["waiting", "Reviewer"], ["waiting", "--all", "--json"]]) {
+    const r = spawnSync(process.execPath, [bin, ...args], { encoding: "utf-8", env: { ...process.env } })
+    assert.equal(r.status, 0, r.stderr)
+    clean(`ws ${args.join(" ")}`, r.stdout)
+  }
+  for (const a of [{}, { who: "Reviewer" }, { all: true }]) {
+    clean(`ws_waiting ${JSON.stringify(a)}`, (await client.callTool({ name: "ws_waiting", arguments: a })).content[0].text)
+  }
 })
 
 test("search (ws_find, ws find --current) marks closed and superseded records as history", async () => {

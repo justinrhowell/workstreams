@@ -338,12 +338,16 @@ export async function captureSession(args) {
   return r
 }
 
-async function queueSummary(job) {
-  try {
-    if (!job.transcript || !(await summarize.llmConfig())) return
-    await summarize.enqueue(job)
-    if (process.env.WS_NO_SPAWN !== "1") summarize.spawnDrain()
-  } catch {}
+// Nothing to queue without a transcript or a model: that is not a failure. A queue file that
+// can't be written is one. The session-end hook lets it pass (a hook never fails a session);
+// `strict` callers get the error.
+async function queueSummary(job, { strict = false } = {}) {
+  try { if (!job.transcript || !(await summarize.llmConfig())) return } catch { return }
+  try { await summarize.enqueue(job) } catch (e) {
+    if (strict) throw e
+    return
+  }
+  try { if (process.env.WS_NO_SPAWN !== "1") summarize.spawnDrain() } catch {}
 }
 
 async function captureSessionInner({ tool, session_id, transcript_path, cwd, reason, wsId }) {
@@ -507,8 +511,15 @@ export async function assignInbox(entry, wsId, summary) {
       })
     }
     // Queued before the row is removed, so an interruption anywhere leaves the row to retry.
-    // Re-queueing is harmless (one queue file per session).
-    if (placeholder) await queueSummary({ ws: wsId, session: meta.session, tool: meta.tool, transcript: meta.transcript, log: logFile })
+    // Re-queueing is harmless (one queue file per session). If the queue can't be written the
+    // row stays too: without it nothing would ever ask for this log's summary again.
+    if (placeholder) {
+      try {
+        await queueSummary({ ws: wsId, session: meta.session, tool: meta.tool, transcript: meta.transcript, log: logFile }, { strict: true })
+      } catch (e) {
+        throw new Error(`The session is logged under ${wsId}, but its summary couldn't be queued (${e.message}). The inbox row was kept: assign it again to retry.`)
+      }
+    }
     await fs.rm(file, { force: true })
     return logFile
   })

@@ -3,6 +3,7 @@
 // Code and Codex share one state. Register with:
 //   claude mcp add --scope user ws -- node /abs/path/ws/mcp/server.mjs
 //   codex mcp add ws -- node /abs/path/ws/mcp/server.mjs
+import { readFileSync } from "node:fs"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
@@ -28,7 +29,7 @@ if (platformProblem() || store.ROOT_PROBLEM) {
   process.exit(1)
 }
 
-const server = new McpServer({ name: "ws", version: "0.2.1" })
+const server = new McpServer({ name: "ws", version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")).version })
 
 server.registerTool(
   "ws_list",

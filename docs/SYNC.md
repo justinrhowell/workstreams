@@ -123,5 +123,6 @@ listed in the resume prompt as "not on this machine" instead of failing it.
 
 ## Unattended runs
 
-Scheduled agent runs (a `claude -p` loop on a server) would each be captured as a session. Set
-`WS_CAPTURE=0` in their environment to leave them out.
+Scripted runs (`claude -p`, `codex exec`) are left out of capture unless they record something in
+ws themselves (a `ws log`, an item) or are started with `WS_ID`. To leave out a scheduled run that
+does use ws, set `WS_CAPTURE=0` in its environment.

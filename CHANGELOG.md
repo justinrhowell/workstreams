@@ -5,11 +5,16 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 ## Unreleased
 
 ### Added
+- **Sessions are linked by their notes, not only their folder.** A session that no folder claims (started in a folder several projects share, or with two workstreams on the same folder) is filed under the workstream it logged its notes to with `ws_log` or `ws log`, when every such call names the same one. Before, it went to the inbox while its note sat in the workstream with no session attached. Reading a workstream or adding an item to it is not enough, and the folder (or `WS_ID`) still decides first.
+- **`ws inbox relink [--dry-run]`** files rows already in the inbox the same way: each row whose session logged to one workstream is attached to its own note there and leaves the inbox. Rows whose note or transcript is gone stay.
 - **`ws sync`: the same workstreams on several machines** ([docs/SYNC.md](docs/SYNC.md)). The data folder syncs through a git remote you control. Records (`open.md`, `decisions.md`, `WORKSTREAM.md`) merge item by item through a merge driver, so two machines adding items at once never leave conflict markers: the same new ID on both is renumbered and reported, and closes and supersedes are never undone. Syncs run in the background after writes and at session start; `ws sync --install` adds a 2-minute timer. Off until `config.json` sets `sync.remote` or `sync.shares`.
 - **Shares:** workstreams whose ids match a share's patterns live in their own repo (`shares/<name>/`), so a machine can sync some workstreams without the rest.
 - **`paths` in config.json** maps a folder stored by another machine to this machine's, for session matching and sources. A source whose folder doesn't exist on this machine is listed in the resume prompt as "not on this machine" (with sync set up) instead of failing it.
 - With sync set up, logs and inbox entries record the machine (`host:`), and manual log names include it.
 - `WS_CAPTURE=0` leaves a session out of capture (for scheduled, unattended agent runs).
+
+### Changed
+- **Scripted runs in a workstream's folder are no longer logged by default.** A `claude -p` or `codex exec` run there used to get an empty log entry and a summary draft every time (a review loop that shells out to another agent produced one per round). It is now logged only when the run recorded something in ws itself, was started with `WS_ID`, or sets `WS_CAPTURE=1`.
 
 ### Security
 - Front matter is parsed as plain YAML only, everywhere ws reads it. gray-matter's other front-matter languages (`---js`, which it evaluates as code) are refused.
@@ -18,6 +23,8 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 Fixes from a cross-model (Codex) end-to-end review of 0.2.1.
 
 ### Fixed
+- **Resume prompts:** a session that logged more than once is filed under its newest note. Before, the hook took the first one and stamped it with the session's end time, so the older note sorted last and showed as "Last session". Older notes from the same session now keep the time they were written.
+- **Files touched:** text a shell command carries (a heredoc body, a quoted script over several lines) is no longer read for redirects, and a target has to look like a file name. Comparisons such as `count > 0`, `>=`, CSS selectors and unexpanded variables (`$OUT/x`) used to be listed as files, which also kept empty sessions from being dropped as too small.
 - **Review:** the board acts only on the draft it showed. It sends the draft's fingerprint with accept and reject, and ws refuses when the draft on disk is a different one (the session was summarized again); ticked boxes reset for a new draft. Publishing a draft, claiming it for an accept and rejecting it take the draft's lock, and an accept that resumes an interrupted one checks the claimed draft too. `ws review accept|reject <n>` still picks by number from a fresh listing.
 - **Review:** a draft records the text of each item it closes; if the item was reworded since, accepting leaves it open and says so. The board and `ws review` show that text next to the ID.
 - **Review:** an accept step that fails for a real reason (a file ws can't parse, a lock timeout, a full disk) stops the accept and keeps the draft for another try, instead of being counted as "skipped" and deleted. Only steps made moot meanwhile (an item already closed, removed or reworded) are skipped, and the board now shows them. Moot conflicts are flagged by ws itself, never guessed from error text.

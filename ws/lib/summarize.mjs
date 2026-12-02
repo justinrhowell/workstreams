@@ -484,8 +484,11 @@ function saysNotDone(quote) {
 // of clause count: an action that was not carried out (a negation right before a verb of
 // doing), and a defect in the present tense. "The nav was broken at 375px; fixed and
 // verified", "2 failing tests now pass" and "the build did not work before; it does now"
-// describe what was wrong, not what is left. A clause that says the state is over ("never
-// sent now", "no longer", "previously") is skipped.
+// describe what was wrong, not what is left. Such a phrase is let through only when the words
+// right beside it say so: a marker of the earlier state next to it ("previously not tested",
+// "did not run at first"), or "now" straight after it ("never sent now", "was not working and
+// now works"). A "now" elsewhere in the clause proves nothing: "the email is now drafted and
+// was not sent" still says it wasn't sent, and "still broken now" is still broken.
 const DID = "sen[dt]|perform(?:ed)?|r[au]n|test(?:ed)?|verif(?:y|ied)|review(?:ed)?|merged?|deploy(?:ed)?|complet(?:e|ed)|finish(?:ed)?|done|implement(?:ed)?|appl(?:y|ied)|ship(?:ped)?|publish(?:ed)?|push(?:ed)?|fix(?:ed)?|resolved?|address(?:ed)?|confirm(?:ed)?|start(?:ed)?|install(?:ed)?|execut(?:e|ed)|check(?:ed)?|closed?|carried out"
 const DONE = "sent|performed|run|tested|verified|reviewed|merged|deployed|completed|finished|done|implemented|applied|shipped|published|pushed|fixed|resolved|addressed|confirmed|started|installed|executed|checked|closed|carried out"
 const NOT_CARRIED_OUT = new RegExp(
@@ -493,11 +496,25 @@ const NOT_CARRIED_OUT = new RegExp(
   `|\\bnot (?:yet |been |actually |fully |even )*(?:${DONE})\\b` +
   `|\\b(?:still|remains?) (?:needs?|to be|to do|pending|untested|unverified|outstanding|unsent|unmerged)\\b|\\b(?:untested|unverified|not attempted)\\b`, "i")
 const STILL_WRONG = /\b(?:still (?:broken|fails?|failing|breaks|overlaps|happens|wrong|missing|open)|not (?:yet )?(?:fixed|done|working|resolved|complete|passing)|(?:is|are|remains?) (?:still )?broken|unresolved)\b/i
-const OVER_NOW = /\b(?:now|any ?more|no longer|any longer|previously|used to|at first|initially|originally|before the (?:fix|change)|before this session)\b|\bbefore\s*$/i
+const PAST = "previously|used to|at first|initially|originally|earlier"
+const NO_BREAK = "(?:(?!\\band\\b|\\bthen\\b|,)[\\s\\S])*"
+const PAST_BEFORE = new RegExp(`\\b(?:${PAST})\\b${NO_BREAK}$`, "i")
+const PAST_AFTER = new RegExp(`^${NO_BREAK}\\b(?:${PAST}|before the (?:fix|change)|before this session)\\b|\\bbefore\\s*$`, "i")
+const NOW_AFTER = /^\s*(?:,\s*)?(?:(?:and|but)\s+)?(?:(?:it|they|that|this|which)\s+)?(?:(?:is|are|does|do|has|have)\s+)?now\b(\s+\w)?/i
+const NO_MORE_AFTER = /^\s*any ?(?:more|longer)\b/i
+function overNow(clause, m, defect) {
+  const before = clause.slice(0, m.index), after = clause.slice(m.index + m[0].length)
+  if (PAST_BEFORE.test(before) || PAST_AFTER.test(after)) return true
+  if (/\b(?:still|remains?)\b/i.test(m[0])) return false
+  const now = after.match(NOW_AFTER)
+  // "not passing now" is a defect; "not passing now pass" and "never sent now" are over.
+  return defect ? !!now?.[1] : !!now || NO_MORE_AFTER.test(after)
+}
+const all = (re, text) => [...text.matchAll(new RegExp(re.source, "gi"))]
 export function reasonSaysNotDone(why) {
   return String(why || "")
     .split(/[;.!?]+(?:\s|$)|,?\s+\b(?:but|while|however|though|although)\b/i)
-    .some((clause) => !OVER_NOW.test(clause.trim()) && (NOT_CARRIED_OUT.test(clause) || STILL_WRONG.test(clause)))
+    .some((clause) => all(NOT_CARRIED_OUT, clause).some((m) => !overNow(clause, m, false)) || all(STILL_WRONG, clause).some((m) => !overNow(clause, m, true)))
 }
 // Drafts written before the reason was checked can still list such a close as verified. A
 // stored close keeps its evidence as `"quote": reason`; the same check is applied when a draft
@@ -846,6 +863,7 @@ export async function acceptProposal(p, opts = {}) {
       // Apply what the claimed file says (identity checked above), not a possibly stale listing.
       const applied = await applyProposal({ ...cur.data, summary: cur.content.trim(), file: claimed }, opts, step)
       await fs.rm(claimed, { force: true })
+      store.touched(claimed)
       return applied
     } catch (e) {
       throw new Error(`${e.message}. Steps that finished are recorded; accept again to finish the rest.`)
@@ -904,12 +922,16 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
       try { applied.closed.push((await store.closeItem(p.ws, c.id, { session: p.session, note: doubt ? `reviewer confirmed: ${c.evidence}` : c.evidence, expect: expectText(c) })).id) } catch (e) { skipIfMoot(applied, c.id, e) }
     })
   }
-  if (summary && p.log) {
+  // A draft records its session log as the full path on the machine that wrote it. A synced
+  // draft is accepted on another machine (another home folder, or the workstream since moved
+  // into a share), so only the file name is kept and looked up in this machine's log folder.
+  const log = p.log ? path.join(store.wsDir(p.ws), "log", String(p.log).split(/[\\/]/).pop()) : null
+  if (summary && log) {
     await step("summary", async () => {
       // Same lock as session capture, so a hook rewriting this log can't race us.
-      await store.withLock(path.join(path.dirname(p.log), ".capture"), async () => {
+      await store.withLock(path.join(path.dirname(log), ".capture"), async () => {
         let text
-        try { text = await fs.readFile(p.log, "utf-8") } catch (e) {
+        try { text = await fs.readFile(log, "utf-8") } catch (e) {
           if (e.code !== "ENOENT") throw e
           applied.skipped.push("summary: the session's log file is gone")
           return
@@ -921,7 +943,7 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
         if (p.model) data.summary_model = String(p.model) // YAML can't hold undefined
         if (applied.closed.length) data.closed = applied.closed
         if (applied.added.length) data.added = applied.added
-        await store.writeFileAtomic(p.log, store.stringifyMd(`\n${p.summary}\n`, data))
+        await store.writeFileAtomic(log, store.stringifyMd(`\n${p.summary}\n`, data))
       })
     })
   }
@@ -950,5 +972,6 @@ export async function rejectProposal(p, { fingerprint = proposalFingerprint(p) }
     const { data, content } = parseMd(store.normalizeEol(text))
     if (proposalFingerprint({ ...data, summary: content.trim() }) !== fingerprint) throw new Error("The proposal changed since you opened it; review it again")
     await fs.rm(file)
+    store.touched(file)
   })
 }

@@ -518,8 +518,9 @@ export async function ignoreInbox(entry, { cwd = false } = {}) {
       if (e.code === "ENOENT") throw new Error("This inbox row was already handled")
       throw e
     }
+    store.touched(entry.file)
   })
-  if (cwd && entry.cwd) await fs.appendFile(IGNORE_FILE, `${entry.cwd}\n`)
+  if (cwd && entry.cwd) { await fs.appendFile(IGNORE_FILE, `${entry.cwd}\n`); store.touched(IGNORE_FILE) }
 }
 
 // ------------------------------------------------------------ session start note

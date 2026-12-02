@@ -121,6 +121,10 @@ export function expand(p) {
 }
 
 export function tildify(p) {
+  // A mapping's target can be written in full ("/home/alex/src/site") or with ~: try the path
+  // as it is first, then in its ~ form.
+  const mapped = mapOut(p)
+  if (mapped !== p) return mapped
   const h = os.homedir()
   return mapOut(p.startsWith(h + "/") ? "~" + p.slice(h.length) : p)
 }
@@ -131,6 +135,9 @@ let dirty = false
 export const isDirty = () => dirty
 export const clearDirty = () => { dirty = false }
 const markDirty = (file) => { if (file.startsWith(ROOT + path.sep)) dirty = true }
+// For the few changes made without the write helpers below (a draft or an inbox row deleted,
+// a line appended to ignore.txt): they are changes to sync like any other.
+export const touched = (file) => markDirty(file)
 
 async function exists(p) {
   try { await fs.access(p); return true } catch { return false }

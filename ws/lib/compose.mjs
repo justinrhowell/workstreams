@@ -90,10 +90,13 @@ export async function compose(id, { tool, inline = false } = {}) {
   tool = tool || full.tool
   // With data synced across machines, a source (or the project folder) can live on another
   // machine: its folder doesn't exist here at all. That is listed in the prompt rather than
-  // failing it; a missing file in a folder that does exist is still a broken pointer.
+  // failing it; a missing file in a folder that does exist is still a broken pointer. The
+  // project folder is tested itself: a project not cloned here usually has a parent that
+  // exists (~/src is there, ~/src/site isn't).
   const away = (p) => LOCAL.enabled && !!p && !existsSync(path.dirname(p))
   const elsewhere = full.sources.filter((s) => away(s.path))
-  const ws = { ...full, sources: full.sources.filter((s) => !away(s.path)), cwd: away(full.cwd) ? null : full.cwd }
+  const cwdAway = LOCAL.enabled && !!full.cwd && !existsSync(full.cwd)
+  const ws = { ...full, sources: full.sources.filter((s) => !away(s.path)), cwd: cwdAway ? null : full.cwd }
   const problems = await checkSources(ws)
   if (problems.length) {
     throw new Error(`Can't compose ${id}:\n  - ${problems.join("\n  - ")}\nFix the pointers (ws doctor ${id}).`)

@@ -4,6 +4,22 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-02
+
+Fixes from a cross-model review of 0.3.0. With sync, update every machine.
+
+### Fixed
+- **A draft written on one machine can be accepted on another.** A draft stored its session log as the full path on the machine that wrote it; on a machine with a different data folder, accepting applied the items and then stopped at the summary every time. The log is now found by name in this machine's log folder.
+- **A "now" elsewhere in the sentence no longer excuses an unfinished close.** "The email is now drafted and was not sent" and "the deploy is still broken now" passed the reason check added in 0.3.0. A phrase is let through only when the words beside it say the state is over ("previously not tested", "never sent now", "was not working and now works").
+- **Merging decisions: a renumbered chain keeps its own pointers.** When both ends of a "superseded by" chain were renumbered, the pointer was left on the other machine's decision; when both machines wrote a chain under the same IDs, the other machine's pointer was rewritten too.
+- **A project folder that isn't on this machine** is listed in the resume prompt as "not on this machine" when only its parent folder exists (the usual case for a project not cloned here). It failed with "cwd does not exist".
+- **`paths` mappings whose target is a full path inside the home folder** now map back when this machine writes a path, like targets written with `~`.
+- **Rejecting a draft and ignoring an inbox row start a background sync**, like every other change.
+- `ws` reads its version only for `ws version`, so a hook can't fail on a `package.json` that a pull is rewriting.
+
+### Known
+- Changes made on the board don't start a sync themselves; they go out with the next sync from any other trigger (a CLI or MCP write, a session start or end, the timer).
+
 ## 0.3.0 — 2026-12-01
 
 Sync across machines, and a round of changes from two weeks of daily use: sessions find their workstream by the notes they logged, a view of who everything is waiting on, item dates, and review from inside a session.

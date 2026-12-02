@@ -170,6 +170,54 @@ test("F20: uninstall removes ws's hooks and link, keeps other hooks and the data
   await fs.access(path.join(store.ROOT, "ws"))
 })
 
+test("the /park skill: added only where nothing is there, and only our own copy is removed", async () => {
+  const skill = (env) => S.skillTarget(env)
+  const ours = await fs.readFile(S.SKILL, "utf-8")
+  const run = async (env, fn = runSetup, extra = {}) => { const lines = []; await fn({ tools: ["claude"], mcp: false, env, log: (s) => lines.push(s), ...extra }); return lines.join("\n") }
+
+  // A fresh machine gets it; a second run changes nothing; uninstall takes it out again.
+  const a = await fakeHome("home-skill")
+  assert.match(await run(a.env), /claude \/park skill: add /)
+  assert.equal(await fs.readFile(skill(a.env), "utf-8"), ours)
+  assert.match(await run(a.env), /claude \/park skill: up to date/)
+  await run(a.env, runUninstall)
+  await assert.rejects(fs.lstat(path.dirname(skill(a.env))))
+
+  // The person's own /park is never replaced, and never removed.
+  const b = await fakeHome("home-skill-own")
+  await fs.mkdir(path.dirname(skill(b.env)), { recursive: true })
+  await fs.writeFile(skill(b.env), "my own park\n")
+  assert.match(await run(b.env), /you already have one .* left as is/)
+  await run(b.env, runUninstall)
+  assert.equal(await fs.readFile(skill(b.env), "utf-8"), "my own park\n")
+
+  // A skills folder that is a link belongs to another checkout: nothing is written through it.
+  const c = await fakeHome("home-skill-link")
+  const elsewhere = path.join(c.home, "my-skills")
+  await fs.mkdir(elsewhere, { recursive: true })
+  await fs.symlink(elsewhere, path.join(c.home, ".claude", "skills"))
+  assert.match(await run(c.env), /skills folder is a link .* nothing was added/)
+  assert.deepEqual(await fs.readdir(elsewhere), [])
+
+  // --no-skill and --dry-run write nothing; without Claude Code there is nothing to add.
+  const d = await fakeHome("home-skill-off")
+  await run(d.env, runSetup, { skill: false })
+  assert.match(await run(d.env, runSetup, { dryRun: true }), /\[dry run\] claude \/park skill: add /)
+  await assert.rejects(fs.lstat(path.dirname(skill(d.env))))
+  const lines = []
+  await runSetup({ tools: ["codex"], mcp: false, env: d.env, log: (s) => lines.push(s) })
+  assert.ok(!lines.some((l) => l.includes("/park")))
+})
+
+test("the shipped /park skill is generic: valid front matter, no ids or names from a real project", async () => {
+  const text = await fs.readFile(S.SKILL, "utf-8")
+  const { data } = store.parseMd(text)
+  assert.equal(data.name, "park")
+  assert.ok(String(data.description).length > 40)
+  for (const tool of ["mcp__ws__ws_show", "mcp__ws__ws_item_add", "mcp__ws__ws_item_close", "mcp__ws__ws_decide", "mcp__ws__ws_log"]) assert.ok(String(data["allowed-tools"]).includes(tool), tool)
+  assert.doesNotMatch(text, /\/Users\/|\/home\/|@[a-z0-9-]+\.[a-z]{2,}/i)
+})
+
 test("--dry-run writes nothing", async () => {
   const home = path.join(tmp, "home-dry")
   await runSetup({ tools: ["claude"], mcp: false, dryRun: true, env: { HOME: home, PATH: "" }, log: () => {} })

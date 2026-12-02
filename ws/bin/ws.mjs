@@ -21,9 +21,10 @@ import { waitingItems, ageOf } from "../lib/waiting.mjs"
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
-  ws setup [--claude] [--codex] [--gemini] [--dry-run] [--no-link] [--no-hooks] [--no-mcp]
-                                   create the data folder, put ws on PATH, add hooks + MCP to Claude Code / Codex / Gemini CLI
-  ws setup --uninstall [--dry-run] remove ws's hooks, MCP entries and CLI link (your data is kept)
+  ws setup [--claude] [--codex] [--gemini] [--dry-run] [--no-link] [--no-hooks] [--no-mcp] [--no-skill]
+                                   create the data folder, put ws on PATH, add hooks + MCP to Claude Code / Codex / Gemini CLI,
+                                   and the /park skill to Claude Code when it has none
+  ws setup --uninstall [--dry-run] remove ws's hooks, MCP entries, CLI link and its /park skill (your data is kept)
   ws                               pick a workstream, then \`go\`
   ws ls [--all]                    list workstreams (active + waiting; --all adds parked/done/archived)
   ws show <id>                     brief, open items, recent sessions
@@ -81,7 +82,7 @@ const { values: opt, positionals: args } = parseArgs({
     session: { type: "string" }, force: { type: "boolean" }, drain: { type: "boolean" }, quiet: { type: "boolean" },
     port: { type: "string" }, install: { type: "boolean" }, uninstall: { type: "boolean" }, rebuild: { type: "boolean" }, status: { type: "boolean" }, dev: { type: "boolean" }, yes: { type: "boolean", short: "y" }, runs: { type: "string" }, case: { type: "string" }, "confirm-decision": { type: "string" }, "no-decide": { type: "boolean" }, why: { type: "string" }, rejected: { type: "string" }, evidence: { type: "string" }, supersedes: { type: "string" }, requeue: { type: "boolean" }, confirm: { type: "string" }, "no-open": { type: "boolean" }, "no-close": { type: "boolean" }, "no-add": { type: "boolean" }, "no-summary": { type: "boolean" }, days: { type: "string" }, note: { type: "string" }, text: { type: "string" },
     closed: { type: "string" }, added: { type: "string" }, ws: { type: "string" }, kind: { type: "string" }, current: { type: "boolean" }, limit: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
-    "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" },
+    "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
   },
 })
@@ -778,7 +779,7 @@ async function cmdSetup() {
     return
   }
   if (!tools.length && !opt["no-hooks"]) console.log("No Claude Code, Codex or Gemini CLI found; setting up the data folder and CLI only. Re-run with --claude, --codex or --gemini later.")
-  const { problems } = await runSetup({ tools, link: !opt["no-link"], hooks: !opt["no-hooks"], mcp: !opt["no-mcp"], dryRun: opt["dry-run"] })
+  const { problems } = await runSetup({ tools, link: !opt["no-link"], hooks: !opt["no-hooks"], mcp: !opt["no-mcp"], skill: !opt["no-skill"], dryRun: opt["dry-run"] })
   if (problems.length) die(`\nSetup finished with problems:\n  ${problems.join("\n  ")}`)
   if (!opt["dry-run"]) console.log(`\nNext: ws new <id> --title "…" --cwd <project folder>, then start a session in that folder. \`ws board\` opens the board.`)
 }
@@ -814,7 +815,7 @@ async function cmdHook(tool, event) {
 const ONLY = {
   find: ["ws", "kind", "current", "limit", "json", "help"],
   search: ["ws", "kind", "current", "limit", "json", "help"],
-  setup: ["claude", "codex", "gemini", "dry-run", "no-link", "no-hooks", "no-mcp", "uninstall", "help"],
+  setup: ["claude", "codex", "gemini", "dry-run", "no-link", "no-hooks", "no-mcp", "no-skill", "uninstall", "help"],
   board: ["install", "uninstall", "rebuild", "status", "dev", "port", "no-open", "help"],
   sync: ["status", "quiet", "wait", "install", "uninstall", "json", "help"],
   waiting: ["me", "all", "json", "help"],

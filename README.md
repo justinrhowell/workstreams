@@ -20,10 +20,10 @@ Requires Node 22 or newer on the PATH that your agent CLIs see (hooks run `ws` t
 ```bash
 git clone https://github.com/justinrhowell/workstreams.git && cd workstreams
 npm --prefix ws ci
-node ws/bin/ws.mjs setup        # data folder, `ws` on PATH, hooks + MCP for each CLI it finds
+node ws/bin/ws.mjs setup        # data folder, `ws` on PATH, hooks + MCP for each CLI it finds, /park for Claude Code
 ```
 
-`ws setup` is safe to re-run: it only adds, updates or de-duplicates hook entries that are entirely ws's, keeps a timestamped backup of any settings file it changes, and updates the MCP registration if the repo or data folder moved. Custom hooks, including ones that call ws inside a larger command, are left alone. Use `--dry-run` to see what it would do, `--claude` / `--codex` / `--gemini` to set up one tool, and `ws setup --uninstall` to remove everything it added (your data stays). Codex asks you to approve new hooks once: run `/hooks` in Codex. For Gemini CLI, the hooks and the MCP server both go in `~/.gemini/settings.json`. It honours `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GEMINI_CLI_HOME`.
+`ws setup` is safe to re-run: it only adds, updates or de-duplicates hook entries that are entirely ws's, keeps a timestamped backup of any settings file it changes, and updates the MCP registration if the repo or data folder moved. Custom hooks, including ones that call ws inside a larger command, are left alone. The `/park` skill is only ever created: a `/park` you already have is never replaced, and nothing is added when your skills folder is a link to another folder (`--no-skill` skips it). Use `--dry-run` to see what it would do, `--claude` / `--codex` / `--gemini` to set up one tool, and `ws setup --uninstall` to remove everything it added (your data stays). Codex asks you to approve new hooks once: run `/hooks` in Codex. For Gemini CLI, the hooks and the MCP server both go in `~/.gemini/settings.json`. It honours `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `GEMINI_CLI_HOME`.
 
 Then create a workstream for a project folder and start working:
 
@@ -33,7 +33,7 @@ ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
 ```
 
-Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. A session started somewhere else (a folder several projects share, your home folder) is filed under the workstream it logged its notes to. The rest go to `ws inbox`.
+Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session started somewhere else (a folder several projects share, your home folder) is filed under the workstream it logged its notes to. The rest go to `ws inbox`.
 
 To find something later, `ws find` searches every workstream's items, decisions and session logs, plus the inbox:
 
@@ -73,6 +73,7 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
 | MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_inbox`, `ws_review`, `ws_review_act` |
+| `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it |
 | Board | Next.js app in this folder | Local web view (above) |
 
@@ -92,6 +93,7 @@ macOS and Linux (CI runs the ws suite on both). The background board service (`w
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works, and the rules it keeps
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): settings, environment variables, manual hook setup
+- [docs/TEAMS.md](docs/TEAMS.md): using ws on a team, beside a tracker and shared rules
 - [docs/WINDOWS.md](docs/WINDOWS.md): running ws on Windows through WSL
 - [CONTRIBUTING.md](CONTRIBUTING.md): development setup and how to send changes
 - [TESTING.md](TESTING.md): the test suites

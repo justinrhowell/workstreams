@@ -1,7 +1,8 @@
 // `ws setup` / `ws setup --uninstall`: wire ws into Claude Code, Codex and Gemini CLI, or take it out.
 // Creates the data folder, links the CLI onto PATH, merges the SessionStart/SessionEnd
-// hooks into each tool's settings, and registers the MCP server. Idempotent: re-running
-// reconciles ws's own entries (hooks, MCP, CLI link) and leaves everything else alone.
+// hooks into each tool's settings, registers the MCP server, and gives Claude Code the /park
+// skill when it has none. Idempotent: re-running reconciles ws's own entries (hooks, MCP, CLI
+// link) and leaves everything else alone.
 import { spawnSync } from "node:child_process"
 import { promises as fs, existsSync, realpathSync } from "node:fs"
 import path from "node:path"
@@ -309,6 +310,29 @@ async function linkState(target) {
   return { kind: "foreign", to }
 }
 
+// ---------------------------------------------------------------- /park skill
+
+// The skill that saves a session's changes to ws (`/park`). Claude Code reads skills from
+// <config>/skills/<name>/SKILL.md. Setup only ever creates it: a skills folder that is a
+// link is managed somewhere else (another checkout), and a `park` that is already there is
+// the person's own, so both are left alone. Uninstall removes only a copy identical to ours,
+// and never one inside a linked skills folder (whoever manages that folder put it there).
+export const SKILL = path.join(PKG, "skills", "park", "SKILL.md")
+export const skillTarget = (env = process.env) => path.join(claudeDir(env), "skills", "park", "SKILL.md")
+export async function skillState(env = process.env) {
+  const target = skillTarget(env)
+  const dir = path.dirname(target), skills = path.dirname(dir)
+  const lstat = (p) => fs.lstat(p).catch(() => null)
+  const linked = (await lstat(skills))?.isSymbolicLink()
+  const there = await lstat(dir)
+  if (!there) return { kind: linked ? "managed" : "none", target }
+  if (linked || there.isSymbolicLink()) return { kind: "theirs", target }
+  // An empty folder holds nobody's skill (an install that stopped after creating it).
+  if (there.isDirectory() && !(await fs.readdir(dir)).length) return { kind: "none", target }
+  const [mine, cur] = await Promise.all([fs.readFile(SKILL), fs.readFile(target).catch(() => null)])
+  return { kind: cur && mine.equals(cur) ? "ours" : "theirs", target }
+}
+
 // ---------------------------------------------------------------- setup
 
 // WSL pitfalls that make hooks fail silently later: a Windows node.exe first on PATH,
@@ -324,7 +348,7 @@ export function wslWarnings({ env = process.env, bin = BIN, root = store.ROOT, w
   return out
 }
 
-export async function runSetup({ tools, link = true, hooks = true, mcp = true, dryRun = false, env = process.env, log = console.log } = {}) {
+export async function runSetup({ tools, link = true, hooks = true, mcp = true, skill = true, dryRun = false, env = process.env, log = console.log } = {}) {
   if (platformProblem()) throw new Error(platformProblem())
   if (store.ROOT_PROBLEM) throw new Error(store.ROOT_PROBLEM)
   for (const w of wslWarnings({ env })) log(`warning (WSL): ${w}`)
@@ -418,6 +442,27 @@ export async function runSetup({ tools, link = true, hooks = true, mcp = true, d
       }
     }
   }
+
+  // 5. The /park skill, for Claude Code. Created only where nothing is there.
+  if (skill && tools.includes("claude")) {
+    try {
+      const st = await skillState(env)
+      const shown = store.tildify(st.target)
+      if (st.kind === "ours") log(`claude /park skill: up to date (${shown})`)
+      else if (st.kind === "theirs") log(`claude /park skill: you already have one (${store.tildify(path.dirname(st.target))}); left as is. The one ws ships is ${store.tildify(SKILL)}`)
+      else if (st.kind === "managed") log(`claude /park skill: your skills folder is a link to another folder, so nothing was added. To add it yourself, copy ${store.tildify(SKILL)} to ${shown}`)
+      else {
+        say(`claude /park skill: add ${shown}`)
+        if (!dryRun) {
+          await fs.mkdir(path.dirname(st.target), { recursive: true })
+          await fs.copyFile(SKILL, st.target, fs.constants.COPYFILE_EXCL)
+        }
+      }
+    } catch (e) {
+      problems.push(`claude /park skill: ${e.message}`)
+      log(`claude /park skill: ${e.message}`)
+    }
+  }
   return { problems }
 }
 
@@ -455,6 +500,18 @@ export async function runUninstall({ tools, dryRun = false, env = process.env, l
       say(`${tool} MCP: ${mcpRemoveCommand(tool).join(" ")}`)
       if (!dryRun && !run(mcpRemoveCommand(tool), log, env)) problems.push(`${tool} MCP: remove failed`)
     }
+  }
+  if (tools.includes("claude")) {
+    try {
+      const sk = await skillState(env)
+      if (sk.kind === "ours") {
+        say(`remove ${store.tildify(sk.target)}`)
+        if (!dryRun) {
+          await fs.rm(sk.target)
+          await fs.rmdir(path.dirname(sk.target)).catch(() => {}) // only when nothing else is in it
+        }
+      } else if (sk.kind === "theirs") log(`claude /park skill: ${store.tildify(path.dirname(sk.target))} isn't the copy ws ships; left as is`)
+    } catch (e) { problems.push(`claude /park skill: ${e.message}`); log(`claude /park skill: ${e.message}`) }
   }
   const target = linkPath(env)
   const st = await linkState(target)

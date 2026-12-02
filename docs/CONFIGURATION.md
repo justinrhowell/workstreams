@@ -143,7 +143,7 @@ ws board --uninstall            # first, if you installed the background service
 ws setup --uninstall            # then this (add --dry-run to preview); it removes the ws command
 ```
 
-This removes ws's own hook entries (custom hooks are kept), the `ws` MCP registrations, and the `~/.local/bin/ws` link. Each settings file it changes is backed up first. Your data folder is left alone; delete it yourself if you want it gone.
+This removes ws's own hook entries (custom hooks are kept), the `ws` MCP registrations, the `~/.local/bin/ws` link, and the `/park` skill if it is still the copy ws shipped (your own is kept). Each settings file it changes is backed up first. Your data folder is left alone; delete it yourself if you want it gone.
 
 ## Setting up hooks by hand
 

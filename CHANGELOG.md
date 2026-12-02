@@ -4,6 +4,13 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-02
+
+### Added
+- **`/park` ships with ws.** `ws/skills/park/SKILL.md` is the skill that saves what a session changed: it closes finished items by ID, adds what is left, records decisions the user made, sets the status and writes the log line the next resume prompt shows. `ws setup` adds it to Claude Code (`<config>/skills/park/`) only when nothing is there: a `/park` you already have is never replaced, nothing is written when your skills folder is a link to another folder, and `--no-skill` skips it. `ws setup --uninstall` removes only a copy identical to the one ws ships. Codex and Gemini CLI have no installed command; point the agent at the file.
+- **A durable rule is named, not written, when the project has a shared home for rules.** `/park` saves state. When a session also learned something the next agent needs and the project keeps such rules in the repo, park lists it in its report for you to add the way that project changes its rules.
+- **[docs/TEAMS.md](docs/TEAMS.md): using ws on a team.** What belongs in ws and what belongs in a tracker or a shared rules folder, why everyone runs their own copy, and what to decide about the drafting model.
+
 ## 0.3.1 — 2026-12-02
 
 Fixes from a cross-model review of 0.3.0. With sync, update every machine.

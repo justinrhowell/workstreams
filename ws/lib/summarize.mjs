@@ -475,6 +475,47 @@ function saysNotDone(quote) {
   return NOT_DONE.test(String(quote).replace(/\bno longer \w+/gi, " ").replace(/\b(fixed|resolved) (the |a )?(failing|broken) \w+/gi, " "))
 }
 
+// The model also gives its own reason for each close, and sometimes that reason says the
+// work was only partly done ("a draft was prepared, but the user did not send it, and the
+// review was not performed") under a quote that passes every check above. A reason that says
+// something was not sent, run, tested or finished, or is still broken, makes the close
+// unverified, so a person decides.
+// A reason also tells the story of the fix, so it is read clause by clause and only two kinds
+// of clause count: an action that was not carried out (a negation right before a verb of
+// doing), and a defect in the present tense. "The nav was broken at 375px; fixed and
+// verified", "2 failing tests now pass" and "the build did not work before; it does now"
+// describe what was wrong, not what is left. A clause that says the state is over ("never
+// sent now", "no longer", "previously") is skipped.
+const DID = "sen[dt]|perform(?:ed)?|r[au]n|test(?:ed)?|verif(?:y|ied)|review(?:ed)?|merged?|deploy(?:ed)?|complet(?:e|ed)|finish(?:ed)?|done|implement(?:ed)?|appl(?:y|ied)|ship(?:ped)?|publish(?:ed)?|push(?:ed)?|fix(?:ed)?|resolved?|address(?:ed)?|confirm(?:ed)?|start(?:ed)?|install(?:ed)?|execut(?:e|ed)|check(?:ed)?|closed?|carried out"
+const DONE = "sent|performed|run|tested|verified|reviewed|merged|deployed|completed|finished|done|implemented|applied|shipped|published|pushed|fixed|resolved|addressed|confirmed|started|installed|executed|checked|closed|carried out"
+const NOT_CARRIED_OUT = new RegExp(
+  `\\b(?:(?:was|were|is|are|been|be|has|have|had|did|could)(?: not| ?n['’]t)|(?:wasn|weren|isn|aren|hasn|haven|hadn|didn|couldn)['’]?t|not yet|never|unable to|failed to)(?: yet| been| be| actually| fully| even)* (?:${DID})\\b` +
+  `|\\bnot (?:yet |been |actually |fully |even )*(?:${DONE})\\b` +
+  `|\\b(?:still|remains?) (?:needs?|to be|to do|pending|untested|unverified|outstanding|unsent|unmerged)\\b|\\b(?:untested|unverified|not attempted)\\b`, "i")
+const STILL_WRONG = /\b(?:still (?:broken|fails?|failing|breaks|overlaps|happens|wrong|missing|open)|not (?:yet )?(?:fixed|done|working|resolved|complete|passing)|(?:is|are|remains?) (?:still )?broken|unresolved)\b/i
+const OVER_NOW = /\b(?:now|any ?more|no longer|any longer|previously|used to|at first|initially|originally|before the (?:fix|change)|before this session)\b|\bbefore\s*$/i
+export function reasonSaysNotDone(why) {
+  return String(why || "")
+    .split(/[;.!?]+(?:\s|$)|,?\s+\b(?:but|while|however|though|although)\b/i)
+    .some((clause) => !OVER_NOW.test(clause.trim()) && (NOT_CARRIED_OUT.test(clause) || STILL_WRONG.test(clause)))
+}
+// Drafts written before the reason was checked can still list such a close as verified. A
+// stored close keeps its evidence as `"quote": reason`; the same check is applied when a draft
+// is shown and when it is accepted, so an older draft gets no easier treatment than a new one.
+const REASON_DOUBT = "the model's own reason says part of the work wasn't done"
+const reasonOf = (evidence) => String(evidence || "").match(/^"[\s\S]*": ([\s\S]*)$/)?.[1] ?? ""
+export const closeDoubt = (c) => (reasonSaysNotDone(reasonOf(c?.evidence)) ? REASON_DOUBT : null)
+// A draft's closes as a reviewer should see them: doubted ones listed with the unverified.
+export function reviewCloses(p) {
+  const close = [], unverified = [...(p.unverified || [])]
+  for (const c of p.close || []) {
+    const failed = closeDoubt(c)
+    if (failed) unverified.push({ ...c, failed })
+    else close.push(c)
+  }
+  return { close, unverified }
+}
+
 // Strict validation: anything off is dropped, not "fixed". `digest` lets us check quotes
 // mechanically, because local models confidently close the wrong item. `ws eval` measures this.
 export function validateProposal(raw, openItems, digest = null, decided = []) {
@@ -505,6 +546,7 @@ export function validateProposal(raw, openItems, digest = null, decided = []) {
     if (norm(itemText).includes(q) || q.includes(norm(itemText))) return "quote copies the item text"
     if (saysNotDone(c.quote)) return "quote says the work isn't done"
     if (overlap(itemText, c.quote).n < Math.min(2, words(itemText).size)) return "quote is about something else"
+    if (c.evidence && reasonSaysNotDone(c.evidence)) return REASON_DOUBT
     return null
   }
   const seen = new Set()
@@ -849,12 +891,18 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
       await step(`add:${i}`, async () => { applied.added.push((await store.addItem(p.ws, a.text, { waiting: a.waiting })).id) })
     }
   }
-  if (close) {
-    for (const c of p.close || []) {
-      await step(`close:${c.id.toUpperCase()}`, async () => {
-        try { applied.closed.push((await store.closeItem(p.ws, c.id, { session: p.session, note: c.evidence, expect: expectText(c) })).id) } catch (e) { skipIfMoot(applied, c.id, e) }
-      })
+  const confirmed = new Set(unverified.map((id) => String(id).toUpperCase()))
+  for (const c of p.close || []) {
+    // A close whose own reason says the work wasn't done applies like an unverified one:
+    // only when the reviewer ticked it.
+    const doubt = closeDoubt(c)
+    if (doubt ? !confirmed.has(c.id.toUpperCase()) : !close) {
+      if (doubt && close) applied.skipped.push(`${c.id}: ${doubt}; left open (confirm it to close)`)
+      continue
     }
+    await step(`close:${c.id.toUpperCase()}`, async () => {
+      try { applied.closed.push((await store.closeItem(p.ws, c.id, { session: p.session, note: doubt ? `reviewer confirmed: ${c.evidence}` : c.evidence, expect: expectText(c) })).id) } catch (e) { skipIfMoot(applied, c.id, e) }
+    })
   }
   if (summary && p.log) {
     await step("summary", async () => {

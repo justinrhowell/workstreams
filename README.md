@@ -72,7 +72,7 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 |---|---|---|
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
-| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_inbox` |
+| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_inbox`, `ws_review`, `ws_review_act` |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it |
 | Board | Next.js app in this folder | Local web view (above) |
 

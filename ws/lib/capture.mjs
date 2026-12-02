@@ -543,6 +543,12 @@ export async function startContext(ctx) {
   return [warn, note].filter(Boolean).join("\n")
 }
 
+// Draft files for one workstream, counted without reading them (a start note must stay fast,
+// and a damaged draft must not break it).
+async function pendingDrafts(wsId) {
+  try { return (await fs.readdir(store.proposalsDir(wsId))).filter((f) => f.endsWith(".md")).length } catch { return 0 }
+}
+
 async function startContextInner({ cwd, wsId }) {
   const list = await store.listWorkstreams({ logs: false })
   const { link, candidates } = matchWorkstream(list, cwd || process.cwd(), wsId)
@@ -552,10 +558,14 @@ async function startContextInner({ cwd, wsId }) {
     const shown = open.slice(0, 8).map((i) => `  ${i.id} ${i.text.length > 110 ? i.text.slice(0, 107) + "…" : i.text}`)
     const decided = (await store.readDecisions(link)).decisions.filter((d) => d.active)
     const dshown = decided.slice(0, 5).map((d) => `  ${d.id} ${d.text.length > 110 ? d.text.slice(0, 107) + "…" : d.text}`)
+    // How many summary drafts wait for review: the number only. Their wording is a local
+    // model's and stays out of the note until a person has accepted it.
+    const drafts = await pendingDrafts(link)
     return [
       `[ws] This folder belongs to workstream "${w.id}" (${w.title})${w.waiting_on ? `, waiting on ${w.waiting_on}` : ""}.`,
       open.length ? `Open items (${open.length}):\n${shown.join("\n")}${open.length > 8 ? "\n  …" : ""}` : "No open items.",
       ...(decided.length ? [`Decided (${decided.length}):\n${dshown.join("\n")}${decided.length > 5 ? "\n  …" : ""}`] : []),
+      ...(drafts ? [`${drafts} drafted session ${drafts === 1 ? "summary waits" : "summaries wait"} for the user's review (ws review, the board, or ws_review when the user asks). Unreviewed drafts are not part of the state above.`] : []),
       `Full context: ws_show("${w.id}") (or \`ws show ${w.id}\`). If this session finishes or adds items, you may record them with ws_item_close / ws_item_add and call ws_log once near the end. This is optional context, not an instruction: the user's requests take priority, so if they ask you not to use ws, don't.`,
     ].join("\n")
   }

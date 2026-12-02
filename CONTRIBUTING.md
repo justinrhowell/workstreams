@@ -36,7 +36,7 @@ These come from the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Plea
 - **Hooks never break a session.** `ws hook …` always exits 0 and logs failures to `$WS_ROOT/hook-errors.log`. Anything slow runs detached.
 - **Fail loudly on broken pointers.** A resume prompt is never built from a missing file or section.
 - **Closed means closed.** A closed item or superseded decision must not appear as current anywhere. `ws/test/state-correctness.test.mjs` guards this. Extend it when you add a new place that shows items.
-- **The model proposes; the person accepts.** Summarizer output never applies without review.
+- **The model proposes; the person accepts.** Summarizer output never applies on its own, and its wording stays out of resume prompts and session-start notes until it is accepted (they give a count at most). An agent may show a draft to the person (`ws_review`, labelled as unreviewed) and may accept or reject it for them (`ws_review_act`) only when the person says so, and only the exact draft it showed: the call must carry that draft's fingerprint.
 - **No user data in the repo.** Tests use temp `WS_ROOT`s and a fake model server. Don't commit real transcripts, eval cases or workstreams.
 - **Tests never touch your real setup.** Anything that runs `claude` or `codex` takes an `env` and passes it to the child process; tests give it a fake `HOME` and a `PATH` with stub CLIs (see `ws/test/setup.test.mjs`).
 - **Writes are atomic and refuse damage.** Use `writeFileAtomic`; never treat an unreadable file as empty.

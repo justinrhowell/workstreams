@@ -4,7 +4,14 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-01
+
+Sync across machines, and a round of changes from two weeks of daily use: sessions find their workstream by the notes they logged, a view of who everything is waiting on, item dates, and review from inside a session.
+
+**Upgrading:** `git pull`, then `npm --prefix ws ci` (and `npm ci` plus `ws board --rebuild` if you run the board as a service). Restart open agent sessions so they load the new MCP tools. With sync, update every machine; one still on 0.2 keeps the new `added:` lines under items without reading them. Scripted runs (`claude -p`, `codex exec`) in a workstream's folder are no longer logged unless they record something in ws or set `WS_CAPTURE=1`. Optional, once: add `"me": "Your Name"` to `config.json` on each machine, run `ws item dates` to date older items, and `ws inbox relink --dry-run` (then without the flag) to file inbox rows whose session logged its notes to one workstream.
+
 ### Added
+- `ws version` prints the version of ws on this machine, and the MCP server reports the same one.
 - **Sessions are linked by their notes, not only their folder.** A session that no folder claims (started in a folder several projects share, or with two workstreams on the same folder) is filed under the workstream it logged its notes to with `ws_log` or `ws log`, when every such call names the same one. Before, it went to the inbox while its note sat in the workstream with no session attached. Reading a workstream or adding an item to it is not enough, and the folder (or `WS_ID`) still decides first.
 - **`ws inbox relink [--dry-run]`** files rows already in the inbox the same way: each row whose session logged to one workstream is attached to its own note there and leaves the inbox. Rows whose note or transcript is gone stay.
 - **Review from a session:** the `ws_review` MCP tool lists and shows summary drafts (labelled as unreviewed model text), and `ws_review_act` accepts or rejects one when you tell the agent to. It takes the fingerprint `ws_review` printed, so only the draft you were shown is applied or deleted.

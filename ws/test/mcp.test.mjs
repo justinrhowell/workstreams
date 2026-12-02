@@ -60,3 +60,12 @@ test("errors come back as tool errors, not crashes", async () => {
   assert.match(r.text, /DM-99 not found/)
   assert.equal((await call("ws_show", { id: "nope" })).isError, true)
 })
+
+test("the CLI and the MCP server report the package's version", async () => {
+  const { version } = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8"))
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  assert.equal(client.getServerVersion().version, version)
+  const { spawnSync } = await import("node:child_process")
+  const out = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/ws.mjs", import.meta.url)), "version"], { encoding: "utf-8", env: { ...process.env } })
+  assert.equal(out.stdout.trim(), version)
+})

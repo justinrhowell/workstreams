@@ -19,6 +19,9 @@ import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
 
+// The version of this checkout, so machines that sync can be compared (`ws version`).
+const VERSION = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8")).version
+
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
   ws setup [--claude] [--codex] [--gemini] [--dry-run] [--no-link] [--no-hooks] [--no-mcp]
@@ -63,6 +66,7 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws board --install | --uninstall install/remove the background service (starts at login; 127.0.0.1:3311)
   ws board --rebuild | --status    rebuild after updating ws, then restart; or show service state
   ws board --dev [--port N]        run a dev server in this terminal instead
+  ws version                       the version of ws on this machine
   ws hook <claude|codex|gemini> <start|end>  hook entry point (reads the hook JSON on stdin; never fails)
   ws sync [--status] [--quiet]     share the data with your other machines through git (docs/SYNC.md); runs by
                                    itself after writes once sync is set up in config.json
@@ -910,6 +914,7 @@ try {
   }
   if (cmd !== "hook" && CONFIG.problems.length) console.error(dim(`config.json: ${CONFIG.problems.join("; ")}`))
   if (opt.help || cmd === "help") console.log(HELP)
+  else if (cmd === "version") console.log(VERSION)
   else if (!cmd) await cmdPick()
   else if (cmd === "setup") await cmdSetup()
   else if (cmd === "ls") await cmdLs()

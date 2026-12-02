@@ -129,6 +129,19 @@ test("waiting views (ws waiting, ws_waiting, the list behind the board's tab)", 
   }
 })
 
+test("ws_review leaves out a draft's close for an item that was closed since", async () => {
+  const file = path.join(store.proposalsDir("st"), "stale-draft.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, store.stringifyMd("\nSummary.\n", {
+    ws: "st", session: "stale-draft", tool: "claude", model: "m", created: new Date().toISOString(),
+    close: [{ id: closedId, item: `${DEAD_ITEM} should vanish`, evidence: "x" }], add: [{ text: "Live item stays (follow-up)", waiting: null }],
+    unverified: [{ id: closedId, item: `${DEAD_ITEM} should vanish`, evidence: "y", failed: "quote too short" }], decide: [],
+  }))
+  try {
+    clean("ws_review", (await client.callTool({ name: "ws_review", arguments: { id: "st" } })).content[0].text)
+  } finally { await fs.rm(file) }
+})
+
 test("search (ws_find, ws find --current) marks closed and superseded records as history", async () => {
   const found = (await client.callTool({ name: "ws_find", arguments: { query: "zombie" } })).content[0].text
   for (const line of found.split("\n").filter((l) => /ZOMBIE/.test(l))) {

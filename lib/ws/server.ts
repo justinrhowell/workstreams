@@ -95,11 +95,13 @@ export async function detailData(id: string) {
 export type Detail = Awaited<ReturnType<typeof detailData>>
 
 function proposalView(p: any) {
+  // A close whose own reason says the work wasn't done is shown with the unverified ones.
+  const seen = summarize.reviewCloses(p)
   return {
     ws: p.ws as string, session: p.session as string, tool: p.tool as string, created: day(p.created), model: p.model as string, summary: p.summary as string,
     // `item`: the item's text when the draft was made (older drafts don't have it).
-    close: (p.close || []) as { id: string; item?: string; evidence: string }[], add: (p.add || []) as { text: string; waiting: string | null }[],
-    unverified: (p.unverified || []) as { id: string; item?: string; evidence: string; failed: string }[],
+    close: seen.close as { id: string; item?: string; evidence: string }[], add: (p.add || []) as { text: string; waiting: string | null }[],
+    unverified: seen.unverified as { id: string; item?: string; evidence: string; failed: string }[],
     decide: (p.decide || []) as { text: string; why: string | null; rejected: string[]; quote: string; unverified?: string }[],
     // Sent back with accept/reject: the server refuses if the draft on disk is no longer this one.
     fingerprint: summarize.proposalFingerprint(p) as string,

@@ -523,7 +523,7 @@ async function cmdReview(sub, n) {
   const pick = () => props[Number(need(n, "<n>")) - 1] || die(`No proposal ${n}. Run \`ws review\`.`)
   if (!sub || sub === "ls") {
     if (!props.length) return console.log("Nothing to review.")
-    props.forEach((p, i) => console.log(
+    props.forEach((raw, i) => { const p = { ...raw, ...summarize.reviewCloses(raw) }; console.log(
       `${String(i + 1).padStart(3)}. ${bold(p.ws)} ${dim(`${String(p.created).slice(0, 10)} ${p.tool} ${store.sessionTag(p.session)}`)}\n` +
       `     ${p.summary.split("\n")[0]}\n` +
       (p.close || []).map((c) => `     close ${c.id}${c.item ? ` ${c.item}` : ""}  ${dim(c.evidence)}`).join("\n") + ((p.close || []).length ? "\n" : "") +
@@ -532,7 +532,7 @@ async function cmdReview(sub, n) {
       (p.decide || []).map((d, k) => d.unverified
         ? dim(`     unverified decision [${k}] (${d.unverified}): ${d.text}  → add --confirm-decision ${k}`)
         : `     decide ${d.text}${d.why ? dim(`  — ${d.why}`) : ""}`).join("\n"),
-    ))
+    ) })
     console.log(dim(`\nws review accept <n> [--no-close] [--no-add] [--no-summary] | reject <n>`))
   } else if (sub === "show") {
     const p = pick(); console.log(JSON.stringify({ ...p, file: store.tildify(p.file) }, null, 2))

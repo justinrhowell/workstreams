@@ -11,6 +11,7 @@ import { SearchResults } from "./search-results"
 import { WorkstreamSheet } from "./workstream-sheet"
 import { InboxList } from "./inbox-list"
 import { ReviewList } from "./review-list"
+import { WaitingList } from "./waiting-list"
 import { LoadError, errorText } from "./load-error"
 
 const COLUMNS: { status: string; label: string; hint: string }[] = [
@@ -146,6 +147,7 @@ export function BoardApp() {
           <TabsTrigger value="board">Board</TabsTrigger>
           <TabsTrigger value="inbox">Inbox{board.counts.inbox ? ` (${board.counts.inbox})` : ""}</TabsTrigger>
           <TabsTrigger value="review">Review{board.counts.review ? ` (${board.counts.review})` : ""}</TabsTrigger>
+          <TabsTrigger value="waiting">Waiting on{board.counts.waitingOnMe ? ` (${board.counts.waitingOnMe} on you)` : ""}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="board" className="mt-4">
@@ -241,6 +243,10 @@ export function BoardApp() {
 
         <TabsContent value="review" className="mt-4">
           <ReviewList version={loadedAt} onChange={refresh} onOpen={open} />
+        </TabsContent>
+
+        <TabsContent value="waiting" className="mt-4">
+          <WaitingList version={loadedAt} onOpen={open} />
         </TabsContent>
       </Tabs>
 

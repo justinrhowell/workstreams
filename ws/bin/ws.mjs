@@ -17,6 +17,7 @@ import { renderUnit, systemdService } from "../lib/board-service.mjs"
 import { fileURLToPath } from "node:url"
 import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
+import { waitingItems, ageOf } from "../lib/waiting.mjs"
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
@@ -40,6 +41,9 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws item add <id> "text" [--waiting WHO]
   ws item close <id> <ITEM> [--session S] [--note N]
   ws item edit <id> <ITEM> [--text T] [--waiting WHO]
+  ws item dates [<id>]             date items added before ws recorded dates, from the session logs that added them
+  ws waiting [WHO] [--me] [--all] [--json]
+                                   open items that wait on someone, by person, oldest first (--me: on you; --all adds parked)
   ws decide <id> "decision" [--why W] [--rejected "A; B"] [--evidence E] [--supersedes ID]
   ws decisions <id> [--all]        settled choices (--all includes superseded)
   ws log <id> "summary" [--tool T] [--session S] [--closed A-1,A-2] [--added A-3]
@@ -77,7 +81,7 @@ const { values: opt, positionals: args } = parseArgs({
     port: { type: "string" }, install: { type: "boolean" }, uninstall: { type: "boolean" }, rebuild: { type: "boolean" }, status: { type: "boolean" }, dev: { type: "boolean" }, yes: { type: "boolean", short: "y" }, runs: { type: "string" }, case: { type: "string" }, "confirm-decision": { type: "string" }, "no-decide": { type: "boolean" }, why: { type: "string" }, rejected: { type: "string" }, evidence: { type: "string" }, supersedes: { type: "string" }, requeue: { type: "boolean" }, confirm: { type: "string" }, "no-open": { type: "boolean" }, "no-close": { type: "boolean" }, "no-add": { type: "boolean" }, "no-summary": { type: "boolean" }, days: { type: "string" }, note: { type: "string" }, text: { type: "string" },
     closed: { type: "string" }, added: { type: "string" }, ws: { type: "string" }, kind: { type: "string" }, current: { type: "boolean" }, limit: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" },
-    wait: { type: "string" },
+    wait: { type: "string" }, me: { type: "boolean" },
   },
 })
 
@@ -134,7 +138,7 @@ async function cmdShow(id) {
   if (w.brief) console.log(`\n${w.brief}`)
   const { items } = await store.readOpen(id)
   console.log(`\n${bold("Open")}`)
-  for (const i of items.filter((i) => !i.done)) console.log(`  ${i.id.padEnd(6)} ${i.text}${i.waiting ? dim(`  @${i.waiting}`) : ""}`)
+  for (const i of items.filter((i) => !i.done)) console.log(`  ${i.id.padEnd(6)} ${i.text}${i.waiting ? dim(`  @${i.waiting}`) : ""}${i.added ? dim(`  · ${ageOf(i.added)}`) : ""}`)
   const decided = (await store.readDecisions(id)).decisions.filter((d) => d.active)
   if (decided.length) {
     console.log(`\n${bold("Decided")}`)
@@ -289,6 +293,42 @@ async function cmdItem(sub, id, rest) {
   } else if (!sub || sub === "ls") {
     for (const i of (await store.readOpen(id)).items.filter((i) => !i.done)) console.log(`${i.id}\t${i.text}`)
   } else die(`unknown: ws item ${sub}`)
+}
+
+// Items from before dates were recorded: dated from the session log that added each one.
+async function cmdItemDates(id) {
+  const broken = []
+  const ids = id ? [id] : (await store.listWorkstreams({ broken, logs: false })).map((w) => w.id)
+  reportBroken(broken)
+  let dated = 0, undated = 0
+  for (const w of ids) {
+    const got = await store.backfillItemDates(w)
+    dated += got.length
+    undated += (await store.readOpen(w)).items.filter((i) => !i.done && !i.added).length
+    if (got.length) console.log(`${bold(w)}: dated ${got.join(", ")}`)
+  }
+  console.log(`${dated} item(s) dated from session logs.` + (undated ? ` ${undated} open item(s) have no log that says when they were added; they stay undated.` : ""))
+}
+
+async function cmdWaiting(who) {
+  const broken = []
+  const groups = await waitingItems({ who, me: !!opt.me, all: !!opt.all, broken })
+  reportBroken(broken)
+  if (opt.json) return console.log(JSON.stringify(groups, null, 2))
+  if (!groups.length) {
+    console.log(opt.me || who ? `Nothing open is waiting on ${who || "you"}.` : "No open item is waiting on anyone.")
+    if (opt.me && !store.LOCAL.me.length) console.log(dim(`Tell ws your name so it can find your items: add "me": "Your Name" to ${store.tildify(path.join(store.ROOT, "config.json"))}`))
+    return
+  }
+  const width = Math.max(60, (process.stdout.columns || 120) - 40)
+  for (const g of groups) {
+    console.log(`${bold(g.name)}${g.me && g.name !== "you" ? dim(" (you)") : ""}  ${dim(`${g.items.length} open`)}`)
+    for (const i of g.items) {
+      const text = i.text.length > width ? i.text.slice(0, width - 1) + "…" : i.text
+      console.log(`  ${dim(ageOf(i.added).padStart(5))}  ${i.ws.padEnd(24)} ${i.id.padEnd(7)} ${text}`)
+    }
+  }
+  if (opt.me && !store.LOCAL.me.length) console.log(dim(`\nOnly items waiting on "user" or "me" are counted as yours. Add "me": "Your Name" to ${store.tildify(path.join(store.ROOT, "config.json"))} to include your name.`))
 }
 
 async function cmdDecide(id, rest) {
@@ -776,6 +816,7 @@ const ONLY = {
   setup: ["claude", "codex", "gemini", "dry-run", "no-link", "no-hooks", "no-mcp", "uninstall", "help"],
   board: ["install", "uninstall", "rebuild", "status", "dev", "port", "no-open", "help"],
   sync: ["status", "quiet", "wait", "install", "uninstall", "json", "help"],
+  waiting: ["me", "all", "json", "help"],
 }
 
 async function cmdSync() {
@@ -878,7 +919,9 @@ try {
   else if (cmd === "go") await cmdGo(need(rest[0], "<id>"))
   else if (cmd === "new") await cmdNew(rest[0])
   else if (cmd === "set") await cmdSet(rest[0], rest.slice(1))
+  else if (cmd === "item" && rest[0] === "dates") await cmdItemDates(rest[1])
   else if (cmd === "item") await cmdItem(rest[0], rest[1], rest.slice(2))
+  else if (cmd === "waiting") await cmdWaiting(rest.join(" ") || undefined)
   else if (cmd === "decide") await cmdDecide(rest[0], rest.slice(1))
   else if (cmd === "decisions") await cmdDecisions(rest[0])
   else if (cmd === "log") await cmdLog(rest[0], rest.slice(1))

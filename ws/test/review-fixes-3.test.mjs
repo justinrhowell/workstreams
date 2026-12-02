@@ -113,7 +113,7 @@ test("hand-added text in open.md and decisions.md survives rewrites", async () =
   await fs.writeFile(openFile, o.replace(`${first.id} Fix the nav\n`, `${first.id} Fix the nav\n  blocked by the header refactor\n`) + "\nNote: client prefers Tuesday calls\n")
   await store.addItem("keep", "Compress images")
   const o2 = await fs.readFile(openFile, "utf-8")
-  assert.match(o2, new RegExp(`${first.id} Fix the nav\\n  blocked by the header refactor\\n`))
+  assert.match(o2, new RegExp(`${first.id} Fix the nav\\n  added: \\d{4}-\\d\\d-\\d\\d\\n  blocked by the header refactor\\n`)) // under the item's own date line
   assert.match(o2, /## Notes\n\nNote: client prefers Tuesday calls\n/)
 
   await store.decide("keep", "Use Postgres", { why: "team knows it" })

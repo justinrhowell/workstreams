@@ -43,6 +43,16 @@ ws find BG-3                # an item or decision ID finds that record first
 ws find hosting --current   # leave out closed items, superseded decisions and finished workstreams
 ```
 
+To see who everything is waiting on, across workstreams:
+
+```bash
+ws waiting --me             # what is waiting on you, oldest first
+ws waiting Lee              # what you are waiting on from Lee
+ws waiting                  # everyone, grouped by person
+```
+
+Each item records the day it was added, so the list shows how long it has waited. Tell ws your name once (`"me": "Your Name"` in `config.json`) so `--me` finds your items; an agent that writes "user" as the name is then stored under your name too.
+
 Closed items and superseded decisions are listed after current ones and labelled as such. Agents get the same search as the `ws_find` MCP tool, so they can check whether something is already tracked or decided.
 
 ## The board (optional)
@@ -62,7 +72,7 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 |---|---|---|
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
-| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_inbox` |
+| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_inbox` |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it |
 | Board | Next.js app in this folder | Local web view (above) |
 

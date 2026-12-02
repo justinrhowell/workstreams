@@ -12,6 +12,7 @@ import { platformProblem } from "../lib/platform.mjs"
 import { compose } from "../lib/compose.mjs"
 import * as capture from "../lib/capture.mjs"
 import { search, formatResult, KINDS } from "../lib/search.mjs"
+import { waitingItems, ageOf } from "../lib/waiting.mjs"
 
 const text = (value) => ({ content: [{ type: "text", text: value }] })
 const fail = (e) => ({ content: [{ type: "text", text: `Error: ${e.message}` }], isError: true })
@@ -90,12 +91,34 @@ server.registerTool(
       `${w.title} [${w.status}]${w.waiting_on ? `, waiting on ${w.waiting_on}` : ""}`,
       w.cwd ? `cwd: ${store.tildify(w.cwd)}` : null,
       w.brief || null,
-      `Open items:\n${open.map((i) => `- ${i.id} ${i.text}${i.waiting ? ` (waiting on ${i.waiting})` : ""}`).join("\n") || "(none)"}`,
+      `Open items:\n${open.map((i) => `- ${i.id} ${i.text}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${i.added ? ` (added ${i.added})` : ""}`).join("\n") || "(none)"}`,
       decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${d.text}${d.why ? ` (why: ${d.why})` : ""}${d.rejected ? ` (rejected: ${d.rejected})` : ""}`).join("\n")}` : null,
       closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${i.text} (closed ${i.closed})`).join("\n")}` : null,
       w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.summary.split("\n")[0]}`).join("\n")}` : null,
       `Sources: ${w.sources.map((s) => store.tildify(s.path)).join(", ") || "(none)"}`,
     ].filter(Boolean).join("\n\n"))
+  }),
+)
+
+server.registerTool(
+  "ws_waiting",
+  {
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    title: "List what is waiting on whom",
+    description:
+      "Open items that are waiting on someone, across all active and waiting workstreams, grouped by person and oldest first. Use it when the user asks what is waiting on them (me: true), what they are waiting on from someone (who), or what to chase. Each line gives the workstream, the item ID and how long ago it was added.",
+    inputSchema: {
+      who: z.string().max(60).optional().describe("Only this person, by the start of their name, e.g. Dana"),
+      me: z.boolean().optional().describe("Only items waiting on the user"),
+      all: z.boolean().optional().describe("Include parked workstreams"),
+    },
+  },
+  safe(async ({ who, me, all }) => {
+    const groups = await waitingItems({ who, me, all })
+    if (!groups.length) return text(me || who ? `Nothing open is waiting on ${who || "the user"}.` : "No open item is waiting on anyone.")
+    return text(groups.map((g) =>
+      `${g.name}${g.me ? " (the user)" : ""}: ${g.items.length} open\n` +
+      g.items.map((i) => `- ${i.ws} ${i.id} ${i.text}${i.added ? ` (added ${i.added}, ${ageOf(i.added)})` : ""}`).join("\n")).join("\n\n"))
   }),
 )
 
@@ -124,7 +147,7 @@ server.registerTool(
     inputSchema: {
       id,
       text: z.string().describe("One line: what is open, specific enough to act on later"),
-      waiting: z.string().optional().describe("Who it's waiting on, if anyone"),
+      waiting: z.string().optional().describe("Who it's waiting on, if anyone: the person's name only (\"Dana\"), or \"user\" for the person you are working for. Say what is awaited in the item text"),
     },
   },
   safe(async ({ id, text: t, waiting }) => {

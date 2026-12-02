@@ -91,6 +91,11 @@ export function validateConfig(raw) {
       for (const k of Object.keys(s)) if (!["remote", "machine", "auto", "shares"].includes(k)) problems.push(`sync.${k} isn't a setting; ignoring it`)
     }
   }
+  // Read by the store (store.LOCAL.me); checked here so a wrong shape is reported.
+  if (raw.me !== undefined) {
+    const names = Array.isArray(raw.me) ? raw.me : [raw.me]
+    if (!names.length || !names.every((n) => typeof n === "string" && n.trim() && n.length <= 60 && !/[\r\n@]/.test(n))) problems.push('me must be your name as it appears in "waiting on", or a list of names (no "@")')
+  }
   if (raw.paths !== undefined && (!isObj(raw.paths) || !Object.values(raw.paths).every((v) => typeof v === "string" && v))) problems.push("paths must map a stored path to this machine's path, both strings")
   return { ...out, problems }
 }

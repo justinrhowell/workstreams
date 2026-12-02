@@ -82,7 +82,7 @@ Tool output is never sent, including the output of `!` shell commands and slash 
 | `WS_ID` | folder matching | Set by `ws go`. Forces a session onto that workstream |
 | `WS_DEBUG` | | Hooks print what they decided to stderr |
 | `WS_NO_SPAWN` | | Hooks don't start the background summarizer or sync (used in tests) |
-| `WS_CAPTURE` | | `0` leaves the session out of capture (scheduled, unattended agent runs) |
+| `WS_CAPTURE` | | `0` leaves the session out of capture (scheduled, unattended agent runs). `1` logs a scripted run (`claude -p`, `codex exec`) in a workstream's folder even though it recorded nothing in ws |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where Claude Code's settings and transcripts are; `ws setup` writes hooks there |
 | `CODEX_HOME` | `~/.codex` | Same for Codex |
 | `GEMINI_CLI_HOME` | your home folder | Gemini CLI keeps `.gemini/` (settings and transcripts) here |

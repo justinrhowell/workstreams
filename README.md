@@ -33,7 +33,7 @@ ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
 ```
 
-Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Sessions in folders no workstream claims go to `ws inbox`.
+Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. A session started somewhere else (a folder several projects share, your home folder) is filed under the workstream it logged its notes to. The rest go to `ws inbox`.
 
 To find something later, `ws find` searches every workstream's items, decisions and session logs, plus the inbox:
 

@@ -47,6 +47,7 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws mirror <id> [file] [--force]  opt in: keep a generated open-items block in a project doc
   ws inbox                         sessions that ended outside any workstream
   ws inbox assign <n> <id> ["summary"] | ws inbox new <n> <id> | ws inbox ignore <n> [--cwd] | ws inbox clear
+  ws inbox relink [--dry-run]      file rows whose session logged its notes to one workstream under that workstream
   ws review                        model-drafted proposals for sessions that ended without notes
   ws review show <n> | accept <n> [--no-close] [--no-add] [--no-decide] [--no-summary] [--confirm ID,…] [--confirm-decision K,…] | reject <n>
   ws summarize --drain             process the summary queue now (needs llm.url in config.json)
@@ -351,7 +352,7 @@ async function cmdInbox(sub, a, b, rest) {
       dim(`     ${r.cwd}  ·  ${r.user_turns ?? "?"} turns, ${(r.files_touched || []).length} files`) +
       (r.suggestions?.length ? `\n     → ${r.suggestions.join(", ")}` : ""),
     ))
-    console.log(dim(`\nws inbox assign <n> <id> | new <n> <id> | ignore <n> [--cwd] | clear`))
+    console.log(dim(`\nws inbox assign <n> <id> | new <n> <id> | ignore <n> [--cwd] | relink | clear`))
   } else if (sub === "assign") {
     const r = pickRow(a)
     const id = need(b || r.suggestions?.[0], "<id>")
@@ -364,6 +365,10 @@ async function cmdInbox(sub, a, b, rest) {
     const r = pickRow(a)
     await capture.ignoreInbox(r, { cwd: opt.cwd !== undefined })
     console.log(`Ignored${opt.cwd !== undefined ? ` (and all future sessions in ${r.cwd})` : ""}.`)
+  } else if (sub === "relink") {
+    const moved = await capture.relinkInbox({ dryRun: !!opt["dry-run"] })
+    for (const m of moved) console.log(`${opt["dry-run"] ? "would file" : "filed"} "${m.title || "untitled"}" under ${bold(m.ws)}: ${store.tildify(m.file)}`)
+    console.log(moved.length ? dim(`${moved.length} of ${rows.length} inbox row(s)${opt["dry-run"] ? " would move; run without --dry-run to file them" : " filed"}.`) : "No inbox row logged its notes to exactly one workstream.")
   } else if (sub === "clear") {
     for (const r of rows) await capture.ignoreInbox(r)
     console.log(`Cleared ${rows.length}.`)

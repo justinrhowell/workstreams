@@ -23,7 +23,7 @@ const MIN_TOOL_CALLS = 3
 const PATCH_RE = /\*\*\* (?:Update|Add|Delete) File: ([^\n"\\]+)/g
 
 export async function readTranscript(tool, transcriptPath, sessionId) {
-  const info = { title: null, started: null, ended: null, userTurns: 0, toolCalls: 0, files: new Set(), wsCalls: [], logCalls: [], interactive: true }
+  const info = { title: null, started: null, ended: null, userTurns: 0, toolCalls: 0, files: new Set(), wsCalls: [], logCalls: [], logTargets: [], interactive: true }
   let text = ""
   try { text = await fs.readFile(transcriptPath, "utf-8") } catch { return finish(info) }
   if (tool === "gemini") { parseGemini(text, info); return finish(info) }
@@ -48,8 +48,33 @@ function finish(info) {
 
 // Files a shell command writes: "> f", ">> f", "tee [-a] f". Not /dev/*, not fd redirects (2>&1).
 const SHELL_WRITE_RE = /(?:^|[\s;&|])(?:\d?>>?|tee(?:\s+-a)?)\s*(?!&)(["']?)([^\s"'|;&<>]+)\1/g
-function shellWrites(cmd, files) {
-  for (const m of String(cmd).matchAll(SHELL_WRITE_RE)) if (!m[2].startsWith("/dev/")) files.add(m[2])
+// Text a command carries is not the command: a heredoc body or a quoted script over several
+// lines is code or prose, where ">" is a comparison ("count > 0") or a selector
+// ("details > summary"), not a redirect. Both are dropped before looking for writes.
+const HEREDOC_RE = /(?<!<)<<-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n[\s\S]*?(?:\n[ \t]*\2(?=\n|$)|$)/g
+const QUOTED_RE = /'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g
+// What is left must look like a file name: not a number ("> 0"), not an operator's other
+// half (">=" leaves "="), and not a variable or pattern the shell would have expanded ($OUT, *.log).
+const NOT_A_FILE = /^\d+$|[$`=(){}*?]/
+export function shellWrites(cmd, files) {
+  const text = String(cmd)
+    .replace(HEREDOC_RE, (m) => m.slice(0, m.indexOf("\n")))
+    .replace(QUOTED_RE, (q) => (q.includes("\n") ? " " : q))
+  for (const m of text.matchAll(SHELL_WRITE_RE)) if (!m[2].startsWith("/dev/") && !NOT_A_FILE.test(m[2])) files.add(m[2])
+}
+
+// Which workstream a `ws log` call names. A session's own notes say where it belongs, so
+// the ids are kept: the MCP tool's `id`, or the word after `ws log` in a shell command.
+const CLI_LOG_RE = /(?:^|[\s;&|(])ws log\s+["']?([a-z0-9][a-z0-9-]*)/g
+function logTarget(info, id) {
+  if (store.isId(id)) info.logTargets.push(id)
+}
+function cliLogTargets(info, cmd) {
+  for (const m of String(cmd).matchAll(CLI_LOG_RE)) logTarget(info, m[1])
+}
+const argId = (v) => {
+  if (v && typeof v === "object") return v.id
+  try { return JSON.parse(String(v ?? "")).id } catch { return undefined }
 }
 
 function parseClaude(d, info) {
@@ -68,8 +93,8 @@ function parseClaude(d, info) {
       if (c.type !== "tool_use") continue
       info.toolCalls++
       if (/^mcp__ws__ws_(item_|log|set_status)/.test(c.name)) info.wsCalls.push(c.name)
-      if (c.name === "mcp__ws__ws_log") info.logCalls.push(JSON.stringify(c.input || {}))
-      if (c.name === "Bash" && /\bws log\b/.test(c.input?.command || "")) info.logCalls.push(c.input.command)
+      if (c.name === "mcp__ws__ws_log") { info.logCalls.push(JSON.stringify(c.input || {})); logTarget(info, c.input?.id) }
+      if (c.name === "Bash" && /\bws log\b/.test(c.input?.command || "")) { info.logCalls.push(c.input.command); cliLogTargets(info, c.input.command) }
       const fp = c.input?.file_path || c.input?.notebook_path
       if (fp && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(c.name)) info.files.add(fp)
       if (c.name === "Bash" && /\bws (item|log)\b/.test(c.input?.command || "")) info.wsCalls.push(c.input.command)
@@ -85,17 +110,20 @@ function parseCodex(d, info) {
   if (p.type === "item_completed" && p.item?.type === "McpToolCall") {
     info.toolCalls++
     if (p.item.server === "ws" && /^ws_(item_|log|set_status)/.test(p.item.tool || "")) info.wsCalls.push(p.item.tool)
-    if (p.item.server === "ws" && p.item.tool === "ws_log") info.logCalls.push(JSON.stringify(p.item.arguments ?? p.item.input ?? {}))
+    if (p.item.server === "ws" && p.item.tool === "ws_log") {
+      info.logCalls.push(JSON.stringify(p.item.arguments ?? p.item.input ?? {}))
+      logTarget(info, argId(p.item.arguments ?? p.item.input))
+    }
   }
   if (p.type === "custom_tool_call" || p.type === "function_call") {
     info.toolCalls++
     const input = String(p.input ?? p.arguments ?? "")
     if (/^mcp__ws__ws_(item_|log|set_status)/.test(p.name || "")) info.wsCalls.push(p.name)
-    if (p.name === "mcp__ws__ws_log") info.logCalls.push(input.slice(0, 4000))
+    if (p.name === "mcp__ws__ws_log") { info.logCalls.push(input.slice(0, 4000)); logTarget(info, argId(p.input ?? p.arguments)) }
     for (const m of input.matchAll(PATCH_RE)) info.files.add(m[1].trim())
     shellWrites(input, info.files)
     if (/\bws (item|log)\b/.test(input)) info.wsCalls.push(input.slice(0, 200))
-    if (/\bws log\b/.test(input)) info.logCalls.push(input.slice(0, 4000))
+    if (/\bws log\b/.test(input)) { info.logCalls.push(input.slice(0, 4000)); cliLogTargets(info, input) }
   }
 }
 
@@ -117,12 +145,12 @@ function parseGemini(text, info) {
       const args = tc.args && typeof tc.args === "object" ? tc.args : {}
       const ws = wsToolName(tc.name)
       if (ws && /^ws_(item_|log|set_status)/.test(ws)) info.wsCalls.push(ws)
-      if (ws === "ws_log") info.logCalls.push(JSON.stringify(args))
+      if (ws === "ws_log") { info.logCalls.push(JSON.stringify(args)); logTarget(info, args.id) }
       if ((tc.name === "write_file" || tc.name === "replace") && typeof args.file_path === "string") info.files.add(args.file_path)
       if (tc.name === "run_shell_command" && typeof args.command === "string") {
         shellWrites(args.command, info.files)
         if (/\bws (item|log)\b/.test(args.command)) info.wsCalls.push(args.command.slice(0, 200))
-        if (/\bws log\b/.test(args.command)) info.logCalls.push(args.command.slice(0, 4000))
+        if (/\bws log\b/.test(args.command)) { info.logCalls.push(args.command.slice(0, 4000)); cliLogTargets(info, args.command) }
       }
     }
   }
@@ -184,6 +212,18 @@ export function matchWorkstream(list, cwd, wsId) {
   return { link: top.length === 1 ? top[0].id : null, candidates: live.sort((a, b) => len(b) - len(a)).map((w) => w.id) }
 }
 
+// A session no folder claims still says where it belongs when it logged its notes to one
+// workstream (`ws_log`, `ws log`): that is the person's or the agent's own filing, so it
+// links there instead of going to the inbox with its note left behind. Only log calls
+// count (reading a workstream or adding an item to it happens in passing), and only when
+// they all name the same workstream. Any status but archived: a session that parks a
+// workstream or marks it done as its last act is still that workstream's session.
+export function logTargetOf(list, targets = []) {
+  const ids = [...new Set(targets)].filter((id) => list.some((w) => w.id === id))
+  if (ids.length !== 1) return null
+  return list.find((w) => w.id === ids[0]).status === "archived" ? null : ids[0]
+}
+
 // Ranked guesses for inbox rows.
 export function suggest(list, { cwd, title, files }) {
   const words = new Set(String(title || "").toLowerCase().match(/[a-z0-9]{4,}/g) || [])
@@ -210,9 +250,10 @@ async function ignoredCwds() {
 
 // ---------------------------------------------------------------------- capture
 
+// A session can have several logs (it wrote more than one note): the newest is its entry.
 async function findSessionLog(wsId, sessionId) {
   const ws = await store.getWorkstream(wsId)
-  return ws.logs.find((l) => l.session === sessionId) || null
+  return ws.logs.findLast((l) => l.session === sessionId) || null
 }
 
 // A manual `ws log` written during this session (it can't know its own session id): adopt it.
@@ -221,18 +262,31 @@ async function findSessionLog(wsId, sessionId) {
 //   1. a note whose text appears in one of this session's own `ws log` / ws_log calls is its own;
 //   2. a note an agent wrote (via: agent) is never taken otherwise: its own session's calls hold its text;
 //   3. a note typed in a terminal (or of unknown origin) goes to whichever session ends first.
+// Returns the session's notes oldest first (`own`: matched by text). A session that logged
+// more than once has several: the newest becomes its entry, since that is the one a resume
+// prompt should show as the last session.
 const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "")
-async function findAdoptableManualLog(wsId, started, ended, logCalls = []) {
+async function findAdoptableManualLogs(wsId, started, ended, logCalls = [], { ownOnly = false } = {}) {
   const ws = await store.getWorkstream(wsId)
   const t0 = new Date(started).getTime() - 60_000
   const t1 = new Date(ended).getTime() + 5 * 60_000
-  const open = ws.logs.filter((l) => !l.session && l.source === "manual" && l.mtimeMs >= t0 && l.mtimeMs <= t1)
+  // A note is dated by when it was written (`ended`, set by `ws log`), not by its file's
+  // time: a sync from another machine rewrites the file, which would make an old note look
+  // new. Only a note with no date of its own (written by hand) falls back to the file's time.
+  const written = (l) => { const t = Date.parse(l.ended); return Number.isNaN(t) ? l.mtimeMs : t }
+  const open = ws.logs.filter((l) => !l.session && l.source === "manual" && written(l) >= t0 && written(l) <= t1) // oldest first
   const calls = logCalls.map(squash)
   const key = (l) => squash(String(l.summary).split("\n")[0]).slice(0, 400)
-  // The longest match wins, so of two notes that start alike the one this session wrote in full is taken.
-  const mine = open.filter((l) => key(l) && calls.some((c) => c.includes(key(l)))).sort((a, b) => key(b).length - key(a).length)[0]
-  if (mine) return mine
-  return open.find((l) => l.via !== "agent") || null
+  // Each log call claims the note it wrote: the longest match, so of two notes that start
+  // alike the one this call wrote in full is taken, never another session's shorter one.
+  const mine = new Set()
+  for (const c of calls) {
+    const hit = open.filter((l) => key(l) && c.includes(key(l))).sort((a, b) => key(b).length - key(a).length)[0]
+    if (hit) mine.add(hit)
+  }
+  if (mine.size) return { own: true, notes: open.filter((l) => mine.has(l)) }
+  const other = ownOnly ? null : open.find((l) => l.via !== "agent")
+  return { own: false, notes: other ? [other] : [] }
 }
 
 async function writeLogFile(file, data, body) {
@@ -263,20 +317,26 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   if (transcript_path && /\/subagents\/|\/agent-[^/]*\.jsonl$/.test(transcript_path)) return { action: "skip", why: "subagent" }
   cwd = cwd || process.cwd()
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
-  const { link } = matchWorkstream(list, cwd, wsId)
-  // The ignore list only silences sessions that no workstream claims.
-  if (!link) for (const ig of await ignoredCwds()) if (under(cwd, ig)) return { action: "skip", why: `ignored cwd ${ig}` }
+  const byFolder = matchWorkstream(list, cwd, wsId).link
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
   const t = await readTranscript(tool, transcript_path, session_id)
   if (t.subagent) return { action: "skip", why: "subagent" }
+  // The folder (or WS_ID) decides first; a session no folder claims goes where it logged its notes.
+  const link = byFolder || logTargetOf(list, t.logTargets)
+  // The ignore list only silences sessions that no workstream claims.
+  if (!link) for (const ig of await ignoredCwds()) if (under(cwd, ig)) return { action: "skip", why: `ignored cwd ${ig}` }
   // Shell commands usually write relative paths: resolve them against the session's folder.
   t.files = t.files.map((f) => (path.isAbsolute(store.expand(f)) ? f : path.join(/* turbopackIgnore: true */ cwd, f))).filter((f) => !SCRATCH.test(f))
 
-  // Scripted runs (`claude -p`, `codex exec`) outside any workstream's folder are automation,
-  // not work to file: they never go to the inbox.
+  // Scripted runs (`claude -p`, `codex exec`) are automation, not work to file. Outside any
+  // workstream's folder they never go to the inbox. Inside one they are logged only when the
+  // run recorded something in ws itself, was started for that workstream (WS_ID), or asks to
+  // be (WS_CAPTURE=1): a review loop that shells out to another agent would otherwise leave
+  // an empty log entry and a draft for every round.
   if (!t.interactive && !link) return { action: "skip", why: "non-interactive run outside a workstream folder" }
+  if (!t.interactive && !t.wsCalls.length && wsId !== link && process.env.WS_CAPTURE !== "1") return { action: "skip", why: "non-interactive run that recorded nothing in ws" }
   // Tiny sessions are noise. In a workstream's own folder only a session that did nothing
   // (no tools, no files) is dropped; elsewhere the bar is higher, since it lands in the inbox.
   const idle = !t.files.length && !t.wsCalls.length
@@ -308,20 +368,39 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   return { action: "inbox", file, suggestions }
 }
 
+// An entry's end time never moves back: not before its note was written (a transcript's
+// last timestamp can trail the note), and not back when the session ends again. Otherwise
+// the session's entry could slip behind its own older notes.
+const laterOf = (was, now) => (Date.parse(was) > Date.parse(now) ? new Date(was).toISOString() : now)
+
+// Fill the session's own note(s) with what the hook knows. The newest note becomes the
+// session's entry (session id, times, files). Older notes from the same session only get
+// the session id: they keep the time they were written, so they stay before the newest in
+// every listing and are never taken again when the session is resumed and ends once more.
+async function adoptNotes(link, meta, t, opts) {
+  if (!meta.started) return null
+  const { notes } = await findAdoptableManualLogs(link, meta.started, meta.ended, t.logCalls, opts)
+  if (!notes.length) return null
+  for (const older of notes.slice(0, -1)) {
+    const { data, content } = parseMd(store.normalizeEol(await fs.readFile(older.file, "utf-8")))
+    await writeLogFile(older.file, { ...data, session: meta.session, source: "manual+hook" }, content)
+  }
+  const newest = notes.at(-1)
+  const { data, content } = parseMd(store.normalizeEol(await fs.readFile(newest.file, "utf-8")))
+  await writeLogFile(newest.file, { ...meta, ended: laterOf(data.ended, meta.ended), ...pick(data, ["closed", "added"]), source: "manual+hook" }, content)
+  return newest.file
+}
+
 async function linkSession(link, meta, session_id, t) {
   // A `ws log` written during this run (including a resumed run) wins over refreshing an older entry.
-  const manual = meta.started && (await findAdoptableManualLog(link, meta.started, meta.ended, t.logCalls))
-  if (manual) {
-    const { data, content } = parseMd(store.normalizeEol(await fs.readFile(manual.file, "utf-8")))
-    await writeLogFile(manual.file, { ...meta, ...pick(data, ["closed", "added"]), source: "manual+hook" }, content)
-    return { action: "adopted", ws: link, file: manual.file }
-  }
+  const adopted = await adoptNotes(link, meta, t)
+  if (adopted) return { action: "adopted", ws: link, file: adopted }
   const existing = await findSessionLog(link, session_id)
   if (existing) {
     // Same session ending again (e.g. after a resume): refresh its own file.
     const { data, content } = parseMd(store.normalizeEol(await fs.readFile(existing.file, "utf-8")))
     const files = [...new Set([...(data.files_touched || []), ...meta.files_touched])]
-    await writeLogFile(existing.file, { ...data, ...meta, started: data.started || meta.started, files_touched: files }, content)
+    await writeLogFile(existing.file, { ...data, ...meta, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
     return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") }
   }
   const file = await store.appendLog(link, { ...meta, source: "hook", summary: `(auto) ${t.title || "untitled session"}` })
@@ -399,6 +478,39 @@ export async function assignInbox(entry, wsId, summary) {
   })
 }
 
+// Rows that reached the inbox although the session logged its notes to one workstream
+// (ws 0.2 and earlier matched by folder only): file each under that workstream by filling
+// its own note, exactly as the session-end hook does now, and drop the row. Only a note the
+// session itself wrote is taken (matched by its text); a row whose note can't be found, or
+// whose transcript is gone, stays in the inbox. dryRun reports what would move.
+export async function relinkInbox({ dryRun = false } = {}) {
+  const list = await store.listWorkstreams({ logs: false })
+  const moved = []
+  for (const entry of await listInbox()) {
+    const { file, suggestions, ...meta } = entry
+    if (!meta.session || !meta.transcript || !meta.started) continue
+    const t = await readTranscript(meta.tool, store.expand(meta.transcript), meta.session)
+    const link = logTargetOf(list, t.logTargets)
+    if (!link) continue
+    const row = { session: meta.session, title: meta.title || "", ws: link }
+    if (dryRun) {
+      const { own, notes } = await findAdoptableManualLogs(link, meta.started, meta.ended, t.logCalls, { ownOnly: true })
+      if (own) moved.push({ ...row, file: notes.at(-1).file })
+      continue
+    }
+    // The row's lock (as assigning takes), then the log folder's (as session capture takes).
+    const logFile = await store.withLock(file, async () => {
+      try { await fs.access(file) } catch { return null } // handled meanwhile
+      const logDir = path.join(store.wsDir(link), "log")
+      const adopted = await store.withLock(path.join(logDir, ".capture"), () => adoptNotes(link, meta, t, { ownOnly: true }))
+      if (adopted) await fs.rm(file, { force: true })
+      return adopted
+    })
+    if (logFile) moved.push({ ...row, file: logFile })
+  }
+  return moved
+}
+
 export async function ignoreInbox(entry, { cwd = false } = {}) {
   // The same lock as assigning, so an ignore can't remove a row an assign is logging.
   await store.withLock(entry.file, async () => {
@@ -448,7 +560,7 @@ async function startContextInner({ cwd, wsId }) {
     ].join("\n")
   }
   if (candidates.length > 1) {
-    return `[ws] Several workstreams live in this folder: ${candidates.join(", ")}. If the task belongs to one, ask the user which, then use ws_show(<id>).`
+    return `[ws] Several workstreams live in this folder: ${candidates.join(", ")}. If the task belongs to one, use ws_show(<id>) (ask the user which if it isn't clear). A session that logs its notes to one workstream with ws_log is filed under it.`
   }
   return ""
 }

@@ -228,9 +228,10 @@ test("scripted runs (codex exec, claude -p) outside any workstream folder skip t
   const sdk = await write("sdk1", ...Array.from({ length: 3 }, (_, i) => ({ type: "user", entrypoint: "sdk-cli", message: { content: `p${i}` } })),
     { type: "assistant", entrypoint: "sdk-cli", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(nowhere, "x") } }] } })
   assert.equal((await cap.captureSession({ tool: "claude", session_id: "sdk-1", transcript_path: sdk, cwd: nowhere })).why, "non-interactive run outside a workstream folder")
-  // Inside a workstream's folder a scripted run is still logged.
+  // Inside a workstream's folder a scripted run that recorded nothing in ws is skipped too
+  // (linking.test.mjs covers the ones that are kept).
   const inSite = await cap.captureSession({ tool: "codex", session_id: "exec-2", transcript_path: exec, cwd: site })
-  assert.equal(inSite.action, "linked")
+  assert.equal(inSite.why, "non-interactive run that recorded nothing in ws")
 })
 
 test("in a workstream's folder, a one-prompt session that used a tool is logged; a toolless one isn't", async () => {

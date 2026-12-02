@@ -78,6 +78,10 @@ workstreams (if any) stay local. Routing is by id, so a new `clinic-x` lands in 
 machine. Set up shares before the first push: once data is in a repo's history, every clone of it
 has it.
 
+A session's log goes wherever its workstream syncs. That includes a session filed under a shared
+workstream because it logged its notes there from another folder: its title, folder and list of
+files touched are then in the share, like those of a session started in the workstream's own folder.
+
 To move existing workstreams into a new share on the machine that has them: add the share to
 `config.json`, then move each folder from `ws/<id>` to `shares/<name>/ws/<id>` (and
 `proposals/<id>` to `shares/<name>/proposals/<id>`), then `ws sync`.
@@ -123,5 +127,6 @@ listed in the resume prompt as "not on this machine" instead of failing it.
 
 ## Unattended runs
 
-Scheduled agent runs (a `claude -p` loop on a server) would each be captured as a session. Set
-`WS_CAPTURE=0` in their environment to leave them out.
+Scripted runs (`claude -p`, `codex exec`) are left out of capture unless they record something in
+ws themselves (a `ws log`, an item) or are started with `WS_ID`. To leave out a scheduled run that
+does use ws, set `WS_CAPTURE=0` in its environment.

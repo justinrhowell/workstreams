@@ -74,7 +74,8 @@ test("a close whose own reason says the work wasn't done is unverified", () => {
     "The form submits now, but the confirmation email was not sent.", "The email was not sent before the deadline",
     // A "now" or "initially" elsewhere in the clause excuses nothing.
     "The email is now drafted and was not sent.", "The deploy is still broken now.", "Initially drafted, and was not sent", "It used to fail and was not fixed",
-    "The email was not sent and the draft is now in Drafts", "The script is not working any more", "The check is not passing now"]
+    "The email was not sent and the draft is now in Drafts", "The script is not working any more", "The check is not passing now",
+    "The fix described earlier was not deployed"]
   const done = ["0 failed, 12 passed.", "Fixed the failing test and deployed.", "The nav was broken at 375px; fixed and verified", "2 failing tests now pass",
     "The build did not work before; it does now", "The duplicate email is never sent now", "The link is no longer broken",
     "Previously the page was not tested on mobile; this session tested it at 375px and it passes.",

@@ -496,7 +496,7 @@ const NOT_CARRIED_OUT = new RegExp(
   `|\\bnot (?:yet |been |actually |fully |even )*(?:${DONE})\\b` +
   `|\\b(?:still|remains?) (?:needs?|to be|to do|pending|untested|unverified|outstanding|unsent|unmerged)\\b|\\b(?:untested|unverified|not attempted)\\b`, "i")
 const STILL_WRONG = /\b(?:still (?:broken|fails?|failing|breaks|overlaps|happens|wrong|missing|open)|not (?:yet )?(?:fixed|done|working|resolved|complete|passing)|(?:is|are|remains?) (?:still )?broken|unresolved)\b/i
-const PAST = "previously|used to|at first|initially|originally|earlier"
+const PAST = "previously|used to|at first|initially|originally"
 const NO_BREAK = "(?:(?!\\band\\b|\\bthen\\b|,)[\\s\\S])*"
 const PAST_BEFORE = new RegExp(`\\b(?:${PAST})\\b${NO_BREAK}$`, "i")
 const PAST_AFTER = new RegExp(`^${NO_BREAK}\\b(?:${PAST}|before the (?:fix|change)|before this session)\\b|\\bbefore\\s*$`, "i")

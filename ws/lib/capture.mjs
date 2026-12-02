@@ -270,10 +270,11 @@ async function findAdoptableManualLogs(wsId, started, ended, logCalls = [], { ow
   const ws = await store.getWorkstream(wsId)
   const t0 = new Date(started).getTime() - 60_000
   const t1 = new Date(ended).getTime() + 5 * 60_000
-  // A note is dated by when it was written (`ended`, set by `ws log`); the file's own time
-  // also counts, for notes written by hand.
-  const within = (t) => t >= t0 && t <= t1
-  const open = ws.logs.filter((l) => !l.session && l.source === "manual" && (within(l.mtimeMs) || within(Date.parse(l.ended)))) // oldest first
+  // A note is dated by when it was written (`ended`, set by `ws log`), not by its file's
+  // time: a sync from another machine rewrites the file, which would make an old note look
+  // new. Only a note with no date of its own (written by hand) falls back to the file's time.
+  const written = (l) => { const t = Date.parse(l.ended); return Number.isNaN(t) ? l.mtimeMs : t }
+  const open = ws.logs.filter((l) => !l.session && l.source === "manual" && written(l) >= t0 && written(l) <= t1) // oldest first
   const calls = logCalls.map(squash)
   const key = (l) => squash(String(l.summary).split("\n")[0]).slice(0, 400)
   // Each log call claims the note it wrote: the longest match, so of two notes that start

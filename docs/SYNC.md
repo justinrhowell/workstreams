@@ -78,6 +78,10 @@ workstreams (if any) stay local. Routing is by id, so a new `clinic-x` lands in 
 machine. Set up shares before the first push: once data is in a repo's history, every clone of it
 has it.
 
+A session's log goes wherever its workstream syncs. That includes a session filed under a shared
+workstream because it logged its notes there from another folder: its title, folder and list of
+files touched are then in the share, like those of a session started in the workstream's own folder.
+
 To move existing workstreams into a new share on the machine that has them: add the share to
 `config.json`, then move each folder from `ws/<id>` to `shares/<name>/ws/<id>` (and
 `proposals/<id>` to `shares/<name>/proposals/<id>`), then `ws sync`.

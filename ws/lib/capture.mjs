@@ -65,12 +65,48 @@ export function shellWrites(cmd, files) {
 
 // Which workstream a `ws log` call names. A session's own notes say where it belongs, so
 // the ids are kept: the MCP tool's `id`, or the word after `ws log` in a shell command.
-const CLI_LOG_RE = /(?:^|[\s;&|(])ws log\s+["']?([a-z0-9][a-z0-9-]*)/g
+// Only a `ws log` the shell would run counts: at the start of a command (the start of a
+// line, or after ; & | ( {), not the same words inside a quoted string or a heredoc body.
+// `grep -rn "ws log site"` and a commit message that mentions the command file nothing.
+const HEREDOC_BODY_RE = /(?<!<)<<-?[ \t]*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?=\n|$)|$)/g
+const BARE_ID = /^[a-z0-9][a-z0-9-]*$/
+const CLI_LOG_RE = /(?:^|[\n;&|({])[ \t]*(?:(?:then|do|else|time|exec|command)[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*(?:[^\s;&|(){}`]*\/)?ws[ \t]+log[ \t]+([a-z0-9][a-z0-9-]*)(?![^\s;&|)}`])/g
+export function logCommandIds(cmd) {
+  const text = String(cmd ?? "")
+    // A heredoc's body goes; the rest of its opening line and the line after it stay.
+    .replace(HEREDOC_BODY_RE, (_m, _q, _tag, rest) => `${rest}\n`)
+    // A quoted string is one word: kept when it is just an id (ws log "site" "note"), else emptied.
+    .replace(QUOTED_RE, (q) => (BARE_ID.test(q.slice(1, -1)) ? q.slice(1, -1) : '""'))
+  return [...text.matchAll(CLI_LOG_RE)].map((m) => m[1])
+}
 function logTarget(info, id) {
   if (store.isId(id)) info.logTargets.push(id)
 }
 function cliLogTargets(info, cmd) {
-  for (const m of String(cmd).matchAll(CLI_LOG_RE)) logTarget(info, m[1])
+  for (const id of logCommandIds(cmd)) logTarget(info, id)
+}
+// Codex records a shell command inside something else: JSON arguments ({"cmd": "..."}, or
+// {"command": ["bash", "-lc", "..."]}), or JavaScript that calls tools.exec_command({cmd: "..."}).
+// The command text has to come out of those quotes before it is read as a command.
+const JS_CMD_RE = /(?:"cmd"|\bcmd)\s*:\s*("(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')/g
+const unquoteJs = (lit) => {
+  if (lit[0] === '"') { try { return JSON.parse(lit) } catch {} }
+  return lit.slice(1, -1).replace(/\\(n|[\s\S])/g, (_m, c) => (c === "n" ? "\n" : c))
+}
+export function codexCommands(input) {
+  const text = String(input ?? "")
+  let args = null
+  try { args = JSON.parse(text) } catch {}
+  if (args && typeof args === "object") {
+    const c = args.cmd ?? args.command
+    if (typeof c === "string") return [c]
+    if (Array.isArray(c) && c.every((x) => typeof x === "string")) {
+      // ["bash", "-lc", "<script>"]: the script is the command; anything else is one command's words.
+      return [/(^|\/)(ba|z|da)?sh$/.test(c[0] || "") && /^-[a-z]*c$/.test(c[1] || "") && c.length >= 3 ? c[2] : c.join(" ")]
+    }
+    return []
+  }
+  return [...text.matchAll(JS_CMD_RE)].map((m) => unquoteJs(m[1]))
 }
 const argId = (v) => {
   if (v && typeof v === "object") return v.id
@@ -123,7 +159,7 @@ function parseCodex(d, info) {
     for (const m of input.matchAll(PATCH_RE)) info.files.add(m[1].trim())
     shellWrites(input, info.files)
     if (/\bws (item|log)\b/.test(input)) info.wsCalls.push(input.slice(0, 200))
-    if (/\bws log\b/.test(input)) { info.logCalls.push(input.slice(0, 4000)); cliLogTargets(info, input) }
+    if (/\bws log\b/.test(input)) { info.logCalls.push(input.slice(0, 4000)); for (const c of codexCommands(input)) cliLogTargets(info, c) }
   }
 }
 

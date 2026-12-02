@@ -67,6 +67,66 @@ test("`ws log <id>` run through the agent's shell counts the same way", async ()
   assert.equal(r.ws, "beta")
 })
 
+test("only a `ws log` the shell would run files a session; the same words in a search or a message don't", async () => {
+  // Commands that mention the command without running it.
+  for (const cmd of [
+    'grep -rn "ws log alpha" docs/',
+    'grep -rn "then run ws log alpha" docs/',
+    "grep -n ws log alpha notes.md",
+    'git commit -m "docs: say when to run ws log alpha"',
+    'echo "next: ws log alpha"; ls',
+    "cat > HOWTO.md <<EOF\nRun this when you stop:\nws log alpha \"what you did\"\nEOF",
+  ]) assert.deepEqual(cap.logCommandIds(cmd), [], cmd)
+  // Commands that run it.
+  for (const [cmd, ids] of [
+    ['ws log alpha "Wired the export job."', ["alpha"]],
+    ['cd /srv/site && ws log alpha "note" 2>&1 | tail -1', ["alpha"]],
+    ['ws log "alpha" "note"', ["alpha"]],
+    ['npm test; WS_ROOT=/data/ws ~/.local/bin/ws log alpha "note"', ["alpha"]],
+    ["cat > notes.md <<EOF\nws log beta \"not this one\"\nEOF\nws log alpha \"after the heredoc\"", ["alpha"]],
+    ["ws log alpha \"$(cat <<'EOF'\nThe note; it mentions ws log beta too.\nEOF\n)\"", ["alpha"]],
+    ['for f in a b; do ws log alpha "$f"; done', ["alpha"]],
+    ['ws log alpha "one" && ws log beta "two"', ["alpha", "beta"]],
+  ]) assert.deepEqual(cap.logCommandIds(cmd), ids, cmd)
+
+  // A session that only searched for the words goes to the inbox, not under alpha.
+  const r = await end("s-grep-0001", await transcript("grep", [
+    { name: "Bash", input: { command: 'grep -rn "then run ws log alpha" docs/ | head' } },
+    { name: "Edit", input: { file_path: path.join(hub, "notes.md") } },
+  ]))
+  assert.equal(r.action, "inbox")
+  assert.ok((await inboxSessions()).includes("s-grep-0001"))
+  assert.ok(!(await logsOf("alpha")).some((l) => l.session === "s-grep-0001"))
+})
+
+test("a Codex command is read out of its JSON or JavaScript wrapping before it is checked", async () => {
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ cmd: 'ws log alpha "note"', workdir: "/srv/site" })), ['ws log alpha "note"'])
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ command: ["bash", "-lc", 'cd /srv/site && ws log alpha "note"'] })), ['cd /srv/site && ws log alpha "note"'])
+  assert.deepEqual(cap.codexCommands(JSON.stringify({ command: ["ws", "log", "alpha", "note"] })), ["ws log alpha note"])
+  const js = 'const r = await tools.exec_command({cmd:"rg \\"ws log beta\\" docs; ws log alpha \\"note\\"",max_output_tokens:200});\ntext(await tools.exec_command({"cmd":"ls"}))'
+  assert.deepEqual(cap.codexCommands(js), ['rg "ws log beta" docs; ws log alpha "note"', "ls"])
+  assert.deepEqual(cap.codexCommands('{"duration_ms":2000}'), [])
+
+  // End to end: one session ran it, the other only searched for it.
+  const codex = async (name, input, callName = "exec") => {
+    const file = path.join(tmp, `${name}.jsonl`)
+    await fs.writeFile(file, jl(
+      { timestamp: at(120_000), type: "session_meta", payload: { id: name } },
+      { timestamp: at(110_000), payload: { type: "item_completed", item: { type: "UserMessage" } } },
+      { timestamp: at(100_000), payload: { type: "custom_tool_call", name: "apply_patch", input: `*** Begin Patch\n*** Update File: ${path.join(hub, "notes.md")}\n@@\n+x\n*** End Patch` } },
+      { timestamp: at(90_000), payload: { type: callName === "exec" ? "custom_tool_call" : "function_call", name: callName, [callName === "exec" ? "input" : "arguments"]: input } },
+      { timestamp: at(60_000), payload: { type: "item_completed", item: { type: "UserMessage" } } },
+    ))
+    return file
+  }
+  const endCodex = (session, file) => cap.captureSession({ tool: "codex", session_id: session, transcript_path: file, cwd: hub })
+  await store.appendLog("alpha", { summary: "Codex wired the import job.", via: "agent" })
+  const ran = await endCodex("s-cx-ran-0001", await codex("cx-ran", 'text(await tools.exec_command({cmd:"ws log alpha \\"Codex wired the import job.\\"",max_output_tokens:200}));'))
+  assert.equal(ran.ws, "alpha")
+  const searched = await endCodex("s-cx-grep-0001", await codex("cx-grep", JSON.stringify({ cmd: 'rg -n "then run ws log alpha" docs' }), "exec_command"))
+  assert.equal(searched.action, "inbox")
+})
+
 test("notes logged to two workstreams, or only items added, still go to the inbox", async () => {
   await pause()
   await store.appendLog("alpha", { summary: "Two-way note A.", via: "agent" })

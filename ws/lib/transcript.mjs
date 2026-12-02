@@ -39,6 +39,9 @@ function byteStream(file, native) {
     const src = createReadStream(file, { highWaterMark: CHUNK })
     const out = zlib.createZstdDecompress()
     src.on("error", (e) => out.destroy(e))
+    // pipe() doesn't close its source when the destination fails (a damaged file) or is
+    // closed early; this code opened the file, so it closes it.
+    out.on("close", () => src.destroy())
     return { stream: src.pipe(out), done: Promise.resolve() }
   }
   const child = spawn("zstd", ["-dc", "--", file], { stdio: ["ignore", "pipe", "ignore"] })

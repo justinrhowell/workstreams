@@ -16,7 +16,7 @@ Fixes for changes that were recorded late, in the wrong place, or not at all. Wi
 - **Assigning an inbox row keeps the row when its summary can't be queued.** The row was removed anyway, and nothing asked for that log's summary again. Assigning the kept row again finishes from the log already written; no second log.
 - **Long transcripts are read.** A transcript larger than about 512 MB read as an empty session and was dropped as one where nothing happened. Transcripts are now read a line at a time (Gemini sessions, which are single small documents, are still read whole).
 - **Codex sessions are found after Codex compresses or archives them.** Codex renames older transcripts to `.jsonl.zst` and later moves them to `archived_sessions/`; a queued summary, `ws inbox relink` or a lookup by session id then found nothing. Reading `.zst` uses Node's zstd (22.15 or later) or the `zstd` program; with neither, the error says so.
-- **A transcript that is there but can't be read to the end is reported** in `hook-errors.log`, and the session is filed from what was read.
+- **A transcript that is there but can't be read to the end is reported** in `hook-errors.log`. What was read before the error still counts.
 
 ## 0.4.0 — 2026-12-02
 

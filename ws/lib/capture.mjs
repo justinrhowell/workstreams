@@ -107,8 +107,11 @@ const unquoteJs = (lit) => {
   if (lit[0] === '"') { try { return JSON.parse(lit) } catch {} }
   return lit.slice(1, -1).replace(/\\(n|[\s\S])/g, (_m, c) => (c === "n" ? "\n" : c))
 }
+// A patch is file content, whichever call carries it (apply_patch itself, or JavaScript that
+// passes the patch as a string): a line of it that reads like a command was never run.
+const PATCH_BODY_RE = /\*\*\* Begin Patch[\s\S]*?(?:\*\*\* End Patch|$)/g
 export function codexCommands(input) {
-  const text = String(input ?? "")
+  const text = String(input ?? "").replace(PATCH_BODY_RE, "")
   let args = null
   try { args = JSON.parse(text) } catch {}
   if (args && typeof args === "object") {
@@ -426,8 +429,9 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
   const t = await readTranscript(tool, transcript_path, session_id)
-  // Not silent: the session is still filed from what could be read, and the reason is kept
-  // where hook problems go.
+  // Not silent: the reason is kept where hook problems go. What was read before the error
+  // still counts below; a transcript that failed before its first line leaves only this
+  // line, since an entry with no title and no content is what the size rule keeps out.
   if (t.unreadable) await fs.appendFile(path.join(store.ROOT, "hook-errors.log"), `${new Date().toISOString()} ${tool} end: transcript not read in full: ${t.unreadable}\n`).catch(() => {})
   if (t.subagent) return { action: "skip", why: "subagent" }
   // The folder (or WS_ID) decides first; a session no folder claims goes where it logged its notes.

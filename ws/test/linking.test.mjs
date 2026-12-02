@@ -112,6 +112,11 @@ test("a Codex command is read out of its JSON or JavaScript wrapping before it i
   const js = 'const r = await tools.exec_command({cmd:"rg \\"ws log beta\\" docs; ws log alpha \\"note\\"",max_output_tokens:200});\ntext(await tools.exec_command({"cmd":"ls"}))'
   assert.deepEqual(cap.codexCommands(js), ['rg "ws log beta" docs; ws log alpha "note"', "ls"])
   assert.deepEqual(cap.codexCommands('{"duration_ms":2000}'), [])
+  // A patch is file content: a line of it that reads like a call was never run, whether the
+  // patch is the whole input or a string inside JavaScript.
+  const patch = '*** Begin Patch\n*** Add File: run.js\n+tools.exec_command({cmd:"ws log alpha \\"x\\""})\n*** End Patch'
+  assert.deepEqual(cap.codexCommands(patch), [])
+  assert.deepEqual(cap.codexCommands(`text(await tools.apply_patch(${JSON.stringify(patch)}));\ntext(await tools.exec_command({cmd:"ls"}))`), ["ls"])
 
   // End to end: one session ran it, the other only searched for it.
   const codex = async (name, input, callName = "exec") => {
@@ -131,6 +136,8 @@ test("a Codex command is read out of its JSON or JavaScript wrapping before it i
   assert.equal(ran.ws, "alpha")
   const searched = await endCodex("s-cx-grep-0001", await codex("cx-grep", JSON.stringify({ cmd: 'rg -n "then run ws log alpha" docs' }), "exec_command"))
   assert.equal(searched.action, "inbox")
+  const patched = await endCodex("s-cx-patch-0001", await codex("cx-patch", `text(await tools.apply_patch(${JSON.stringify(patch)}));`))
+  assert.equal(patched.action, "inbox")
 })
 
 test("a session stays with the workstream it started in when that workstream is marked done before it ends", async () => {

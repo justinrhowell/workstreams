@@ -69,6 +69,13 @@ ws merge shop-old shop --yes
 
 A merge moves the open and closed items, decisions, session logs and summary drafts of the first workstream into the second under new IDs (`ws find` still finds them by the old ones) and puts the first in the trash as it was (`ws trash restore` brings it back). Two open items with the same text are kept once.
 
+Instructions you reuse across projects go in procedures: one Markdown file each, in the data folder, that any workstream can name and that also runs on its own:
+
+```bash
+ws procedures                                  # what there is, and which workstreams use each
+ws go --procedure site-qa url=example.com env=staging   # start a session with it in this folder, tied to no workstream
+```
+
 ## The board (optional)
 
 ```bash

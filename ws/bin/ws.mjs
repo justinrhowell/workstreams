@@ -7,7 +7,7 @@ import readline from "node:readline/promises"
 import path from "node:path"
 import os from "node:os"
 import * as store from "../lib/store.mjs"
-import { compose, checkSources, stalePathsIn, launchArgv } from "../lib/compose.mjs"
+import { compose, composeProcedure, checkSources, stalePathsIn, launchArgv } from "../lib/compose.mjs"
 import * as capture from "../lib/capture.mjs"
 import * as summarize from "../lib/summarize.mjs"
 import { search, formatResult } from "../lib/search.mjs"
@@ -42,6 +42,11 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                                    print the resume prompt and copy it to the clipboard
   ws go <id> [--claude|--codex|--gemini] [--resume]
                                    edit the prompt (fill the input slot), then launch in cwd
+  ws procedures [NAME] [--json]    the procedures (reusable instructions any workstream can name); NAME prints one
+  ws go --procedure NAME [var=value…] [--claude|--codex|--gemini]
+  ws prompt --procedure NAME [var=value…] [--no-copy]
+                                   run a procedure on its own, in this folder, tied to no workstream: the session
+                                   is filed like any other started here (in a workstream's folder, under it)
   ws new <id> --title T --cwd DIR [--group G] [--prefix P] [--tool claude|codex|gemini]
   ws merge <from> <into> [--dry-run] [--yes] [--across-shares] [--json]
                                    fold one workstream into another: items, decisions, session logs and drafts move
@@ -96,6 +101,7 @@ const { values: opt, positionals: args } = parseArgs({
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
     ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
+    procedure: { type: "string" },
   },
 })
 
@@ -253,6 +259,60 @@ function openUrl(url) {
   }
 }
 
+// --procedure NAME [var=value…]: a procedure on its own. Anything else after it is a mistake
+// worth naming: a workstream id there would be dropped without a word.
+function procedureArgs(cmd, rest) {
+  // With nothing after it the parser hands back `true`, or the next option as if it were the name.
+  if (typeof opt.procedure !== "string" || !opt.procedure.trim() || opt.procedure.startsWith("-")) die("--procedure needs a name (see `ws procedures`)")
+  if (opt.resume) die(`ws ${cmd} --procedure starts a new session; --resume is for a workstream (ws go <id> --resume)`)
+  // An option that would be dropped without a word is refused instead.
+  const takes = cmd === "go" ? ["procedure", "claude", "codex", "gemini", "tool", "help"] : ["procedure", "no-copy", "help"]
+  const bad = Object.keys(opt).filter((k) => !takes.includes(k))
+  if (bad.length) die(`ws ${cmd} --procedure doesn't take ${bad.map((b) => `--${b}`).join(", ")}`)
+  // Null-prototype: a value named like something every object has (constructor, __proto__) is just a value.
+  const vars = Object.create(null)
+  for (const a of rest) {
+    const m = /^([\w.-]+)=([\s\S]*)$/.exec(a)
+    if (!m) die(`ws ${cmd} --procedure runs the procedure on its own, for no workstream, and takes only var=value after it (got "${a}").\nFor a workstream: ws ${cmd} ${a}  (it uses the procedure its WORKSTREAM.md names)`)
+    vars[m[1]] = m[2]
+  }
+  // The file's name is fine too: site-qa.md means site-qa.
+  return { name: opt.procedure.trim().replace(/\.md$/, ""), vars }
+}
+
+async function cmdProcedures(name) {
+  const list = await store.listProcedures()
+  const dir = store.tildify(store.PROC_DIR)
+  if (name) {
+    name = name.replace(/\.md$/, "")
+    const p = list.find((x) => x.name === name)
+    if (!p) die(`No procedure "${name}" in ${dir}${list.length ? `. There ${list.length === 1 ? "is" : "are"}: ${list.map((x) => x.name).join(", ")}` : ""}`)
+    if (p.error) die(`${store.tildify(p.file)} can't be read: ${p.error}`)
+    if (opt.json) return console.log(JSON.stringify(p, null, 2))
+    console.log(dim(`${store.tildify(p.file)}${p.description ? `\n${p.description}` : ""}${p.vars.length ? `\nneeds: ${p.vars.join(", ")}` : ""}\n`))
+    return console.log(p.body)
+  }
+  // A Map: a procedure may be named like something every object has (constructor, toString).
+  const users = new Map(), broken = []
+  for (const w of await store.listWorkstreams({ logs: false, broken })) {
+    if (typeof w.procedure === "string" && w.status !== "archived") users.set(w.procedure, [...(users.get(w.procedure) || []), w.id])
+  }
+  for (const ids of users.values()) ids.sort() // by id, whatever order the workstreams were last touched in
+  if (opt.json) return console.log(JSON.stringify(list.map(({ body, ...p }) => ({ ...p, used_by: users.get(p.name) || [] })), null, 2))
+  reportBroken(broken) // their procedures aren't counted below
+  if (!list.length) {
+    return console.log(`No procedures yet. A procedure is a file of instructions for a kind of work, kept in ${dir}/<name>.md;\n{{name}} in it marks a value to fill in. A workstream uses one by naming it (procedure: <name> in its WORKSTREAM.md),\nand \`ws go --procedure <name>\` runs one on its own in any folder.`)
+  }
+  const wide = Math.max(...list.map((p) => p.name.length))
+  for (const p of list) {
+    if (p.error) { console.log(`${bold(p.name.padEnd(wide))}  ${dim(`can't be read: ${p.error}`)}`); continue }
+    const by = users.get(p.name) || []
+    const notes = [p.vars.length ? `needs ${p.vars.join(", ")}` : "", by.length ? `used by ${by.length > 3 ? `${by.length} workstreams` : by.join(", ")}` : ""].filter(Boolean)
+    console.log(`${bold(p.name.padEnd(wide))}  ${p.description || dim("(no description)")}${notes.length ? dim(`  — ${notes.join("; ")}`) : ""}`)
+  }
+  console.log(dim(`\nws procedures <name> · ws go --procedure <name> [var=value…] · they are files in ${dir}`))
+}
+
 async function cmdPrompt(id) {
   const { text } = await compose(id, { tool: opt.tool, inline: opt.inline })
   process.stdout.write(text)
@@ -268,25 +328,27 @@ async function ask(q) {
 const LAUNCHABLE = ["claude", "codex", "gemini"]
 const TOOLS = LAUNCHABLE
 
-async function cmdGo(id) {
+const toolOpt = () => {
   const tool = opt.codex ? "codex" : opt.claude ? "claude" : opt.gemini ? "gemini" : opt.tool || undefined
   if (tool && !TOOLS.includes(tool)) die(`--tool must be one of ${TOOLS.join(", ")}`)
-  const { ws, tool: t, text } = await compose(id, { tool, inline: opt.inline })
-  if (!LAUNCHABLE.includes(t)) die(`ws go can't launch ${t} yet. Run \`ws prompt ${id} --tool ${t}\` and paste the prompt, or use --tool claude|codex|gemini.`)
+  return tool
+}
+
+// The prompt in the user's editor; returns what they left. `line` puts the cursor there
+// where the editor supports +LINE.
+async function editPrompt(name, text, line = 0) {
   // The prompt can hold inlined notes and sources: it goes in a folder only this user can
   // read (mkdtemp makes it 0700; the file is 0600), and the folder is removed however the
   // editor ends.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ws-go-"))
-  const tmp = path.join(dir, `${id}.md`)
+  const tmp = path.join(dir, `${name}.md`)
   let ed, edited = ""
   try {
     await fs.writeFile(tmp, text, { mode: 0o600, flag: "wx" })
     // $VISUAL, then $EDITOR, then nano. Run through the shell so quoted paths and
     // arguments in the variable ("code --wait", "/Applications/My Editor/bin/ed") work.
     const editor = process.env.VISUAL || process.env.EDITOR || "nano"
-    // Put the cursor on the input slot where the editor supports +LINE.
-    const slotLine = text.split("\n").findIndex((l) => l.includes(store.fillVars(ws.input, { title: ws.title, ...ws.vars }).split("\n")[0])) + 1
-    const edArgs = /(^|\/)(nano|vim?|nvim|emacs|micro)['"]?$/.test(editor.trim().split(/\s+/)[0]) && slotLine > 0 ? [`+${slotLine}`, tmp] : [tmp]
+    const edArgs = /(^|\/)(nano|vim?|nvim|emacs|micro)['"]?$/.test(editor.trim().split(/\s+/)[0]) && line > 0 ? [`+${line}`, tmp] : [tmp]
     ed = spawnSync("sh", ["-c", `${editor} "$@"`, "ws-editor", ...edArgs], { stdio: "inherit" })
     if (ed.status === 0) edited = (await fs.readFile(tmp, "utf-8")).trim()
   } finally {
@@ -294,6 +356,47 @@ async function cmdGo(id) {
   }
   if (ed.status !== 0) die(`editor exited with ${ed.status ?? ed.signal}; not launching`)
   if (!edited) die("Prompt is empty; not launching.")
+  return edited
+}
+
+function launch(t, argv, cwd, env) {
+  const r = spawnSync(t, argv, { stdio: "inherit", cwd, env })
+  if (r.error) die(r.error.code === "ENOENT" ? `Couldn't start ${t}: it isn't on your PATH.` : `Couldn't start ${t}: ${r.error.message}`)
+  // Killed by a signal: exit the way a shell reports it (128 + the signal's number).
+  process.exit(r.status ?? 128 + (os.constants.signals[r.signal] || 0))
+}
+
+// A procedure on its own: edited, then started here, for no workstream. WS_ID is not passed
+// on (also not one this shell inherited), so the session is filed as any session started
+// in this folder is.
+async function cmdGoProcedure(rest) {
+  const { name, vars } = procedureArgs("go", rest)
+  const t = toolOpt() || "claude"
+  const { text } = await composeProcedure(name, vars)
+  const edited = await editPrompt(name, text)
+  const cwd = process.cwd()
+  const env = { ...process.env }
+  delete env.WS_ID
+  // ws ties the session to nothing; the folder still decides, as for any session started here.
+  const owner = capture.matchWorkstream(await store.listWorkstreams({ logs: false }), cwd).link
+  console.error(dim(`→ ${t} in ${store.tildify(cwd)} (procedure ${name}; ${owner ? `this folder is ${owner}'s, so the session starts with its open items and is filed under it` : "tied to no workstream; the session is filed like any other started here"})`))
+  launch(t, launchArgv(t, edited, { title: name }), cwd, env)
+}
+
+async function cmdPromptProcedure(rest) {
+  const { name, vars } = procedureArgs("prompt", rest)
+  const { text } = await composeProcedure(name, vars)
+  process.stdout.write(text)
+  if (!opt["no-copy"] && copy(text)) console.error(dim("\n(copied to clipboard)"))
+}
+
+async function cmdGo(id) {
+  const tool = toolOpt()
+  const { ws, tool: t, text } = await compose(id, { tool, inline: opt.inline })
+  if (!LAUNCHABLE.includes(t)) die(`ws go can't launch ${t} yet. Run \`ws prompt ${id} --tool ${t}\` and paste the prompt, or use --tool claude|codex|gemini.`)
+  // Put the cursor on the input slot.
+  const slotLine = text.split("\n").findIndex((l) => l.includes(store.fillVars(ws.input, { title: ws.title, ...ws.vars }).split("\n")[0])) + 1
+  const edited = await editPrompt(id, text, slotLine)
   if (edited === text.trim() && /\[[^\]]*\]/.test(ws.input)) {
     const a = await ask("The input slot wasn't filled. Launch anyway? [y/N] ")
     if (!/^y/i.test(a)) die("Not launched.")
@@ -309,10 +412,7 @@ async function cmdGo(id) {
   const argv = launchArgv(t, edited, { resumeId, title: ws.title })
   const cwd = ws.cwd || process.cwd()
   console.error(dim(`→ ${t}${resumeId ? ` (resume ${resumeId.slice(0, 8)})` : ""} in ${store.tildify(cwd)}`))
-  const r = spawnSync(t, argv, { stdio: "inherit", cwd, env: { ...process.env, WS_ID: id } })
-  if (r.error) die(r.error.code === "ENOENT" ? `Couldn't start ${t}: it isn't on your PATH.` : `Couldn't start ${t}: ${r.error.message}`)
-  // Killed by a signal: exit the way a shell reports it (128 + the signal's number).
-  process.exit(r.status ?? 128 + (os.constants.signals[r.signal] || 0))
+  launch(t, argv, cwd, { ...process.env, WS_ID: id })
 }
 
 async function cmdPick() {
@@ -932,6 +1032,8 @@ const ONLY = {
   groups: ["all", "json", "help"],
   group: ["all", "json", "help"],
   merge: ["yes", "dry-run", "across-shares", "json", "help"],
+  procedures: ["json", "help"],
+  procedure: ["json", "help"],
 }
 
 async function cmdSync() {
@@ -1027,6 +1129,7 @@ try {
   if (opt.help || cmd === "help") console.log(HELP)
   // Read only when asked: every hook starts this file, and none may fail on a file a pull is rewriting.
   else if (cmd === "version") console.log(JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8")).version)
+  else if (opt.procedure !== undefined && !["prompt", "go", "hook"].includes(cmd)) die(`--procedure goes with \`ws go\` or \`ws prompt\` (see \`ws procedures\`)`)
   else if (!cmd) await cmdPick()
   else if (cmd === "setup") await cmdSetup()
   else if (cmd === "ls" || cmd === "list") await cmdLs(rest)
@@ -1034,8 +1137,9 @@ try {
   else if (cmd === "group") await cmdGroup(rest[0], rest.slice(1))
   else if (cmd === "show") await cmdShow(need(rest[0], "<id>"))
   else if (cmd === "find" || cmd === "search") await cmdFind(rest)
-  else if (cmd === "prompt") await cmdPrompt(need(rest[0], "<id>"))
-  else if (cmd === "go") await cmdGo(need(rest[0], "<id>"))
+  else if (cmd === "prompt") await (opt.procedure !== undefined ? cmdPromptProcedure(rest) : cmdPrompt(need(rest[0], "<id>")))
+  else if (cmd === "go") await (opt.procedure !== undefined ? cmdGoProcedure(rest) : cmdGo(need(rest[0], "<id>")))
+  else if (cmd === "procedures" || cmd === "procedure") await cmdProcedures(rest[0])
   else if (cmd === "new") await cmdNew(rest[0])
   else if (cmd === "set") await cmdSet(rest[0], rest.slice(1))
   else if (cmd === "item" && rest[0] === "dates") await cmdItemDates(rest[1])

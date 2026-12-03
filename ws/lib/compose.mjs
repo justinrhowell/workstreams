@@ -4,15 +4,18 @@ import { promises as fs, existsSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 
-import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd } from "./store.mjs"
+import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd, isProcedureName, PROC_DIR } from "./store.mjs"
 import { listProposals } from "./summarize.mjs"
 
 // The command line that starts each tool with the prompt as its first message, or resumes
 // an earlier session with the prompt appended. Gemini resumes by session id (0.70+).
+// The prompt is the person's own text and may start with a dash (a Markdown list, a line
+// like "--model=x"): `--` ends the options for claude and codex, and gemini takes it attached
+// to its option, so no tool reads the prompt as an option.
 export function launchArgv(tool, prompt, { resumeId = null, title = "" } = {}) {
-  if (tool === "codex") return resumeId ? ["resume", resumeId, prompt] : [prompt]
-  if (tool === "gemini") return resumeId ? ["--resume", resumeId, "-i", prompt] : ["-i", prompt]
-  if (tool === "claude") return resumeId ? ["--resume", resumeId, prompt] : ["-n", title, prompt]
+  if (tool === "codex") return resumeId ? ["resume", resumeId, "--", prompt] : ["--", prompt]
+  if (tool === "gemini") return resumeId ? ["--resume", resumeId, `--prompt-interactive=${prompt}`] : [`--prompt-interactive=${prompt}`]
+  if (tool === "claude") return resumeId ? ["--resume", resumeId, "--", prompt] : ["-n", title, "--", prompt]
   throw new Error(`ws go can't launch ${tool}`)
 }
 
@@ -65,7 +68,7 @@ export async function checkSources(ws) {
   if (ws.procedure) {
     try {
       const proc = await getProcedure(ws.procedure)
-      const missing = variablesIn(proc.body + ws.input).filter((v) => !(v in ws.vars))
+      const missing = variablesIn(proc.body + ws.input).filter((v) => !Object.hasOwn(ws.vars, v))
       if (missing.length) problems.push(`vars not set: ${missing.join(", ")}`)
     } catch (e) { problems.push(e.message) }
   }
@@ -82,6 +85,26 @@ export async function stalePathsIn(file) {
     try { await fs.access(p) } catch { found.add(m[1]) }
   }
   return [...found]
+}
+
+// A procedure on its own, for a session that belongs to no workstream: its text with the
+// values filled in. Fails, naming them, when a value it asks for wasn't given.
+export async function composeProcedure(name, vars = {}) {
+  if (!isProcedureName(name)) throw new Error(`"${name}" is not a procedure name (see \`ws procedures\`)`)
+  // The file's own name, letter for letter: a disk that ignores case would otherwise take
+  // TIDY for tidy here and not on another machine.
+  let names = []
+  try { names = await fs.readdir(PROC_DIR) } catch {}
+  if (!names.includes(`${name}.md`)) throw new Error(`No procedure "${name}" (looked in ${tildify(path.join(PROC_DIR, `${name}.md`))})`)
+  const proc = await getProcedure(name)
+  if (!proc.body) throw new Error(`Procedure "${name}" is empty (${tildify(proc.file)})`)
+  const asked = variablesIn(proc.body)
+  // A value is put in as typed, once: {{…}} inside a value stays as it is.
+  const extra = Object.keys(vars).filter((k) => !asked.includes(k))
+  if (extra.length) throw new Error(`Procedure "${name}" has no {{${extra[0]}}}${asked.length ? `; it takes: ${asked.join(", ")}` : "; it takes no values"}`)
+  const missing = asked.filter((k) => !Object.hasOwn(vars, k))
+  if (missing.length) throw new Error(`Procedure "${name}" needs ${missing.map((k) => `${k}=…`).join(" ")}`)
+  return { proc, text: fillVars(proc.body, vars) + "\n" }
 }
 
 /** @param {string} id @param {{ tool?: string, inline?: boolean }} [opts] */

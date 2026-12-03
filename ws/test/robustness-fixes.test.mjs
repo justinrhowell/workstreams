@@ -79,12 +79,14 @@ test("setup keeps other env vars on an existing Gemini ws entry", () => {
 
 test("ws go launches each tool with its own flags and refuses unknown tools", async () => {
   const { launchArgv } = await import("../lib/compose.mjs")
-  assert.deepEqual(launchArgv("claude", "P", { title: "T" }), ["-n", "T", "P"])
-  assert.deepEqual(launchArgv("claude", "P", { resumeId: "s1" }), ["--resume", "s1", "P"])
-  assert.deepEqual(launchArgv("codex", "P"), ["P"])
-  assert.deepEqual(launchArgv("codex", "P", { resumeId: "s1" }), ["resume", "s1", "P"])
-  assert.deepEqual(launchArgv("gemini", "P", { title: "T" }), ["-i", "P"])
-  assert.deepEqual(launchArgv("gemini", "P", { resumeId: "s1" }), ["--resume", "s1", "-i", "P"])
+  // The prompt can't be read as an option, whatever it starts with: `--` ends the options
+  // for claude and codex; gemini takes it attached to its option.
+  assert.deepEqual(launchArgv("claude", "P", { title: "T" }), ["-n", "T", "--", "P"])
+  assert.deepEqual(launchArgv("claude", "- P", { resumeId: "s1" }), ["--resume", "s1", "--", "- P"])
+  assert.deepEqual(launchArgv("codex", "--model=x\nP"), ["--", "--model=x\nP"])
+  assert.deepEqual(launchArgv("codex", "P", { resumeId: "s1" }), ["resume", "s1", "--", "P"])
+  assert.deepEqual(launchArgv("gemini", "- P", { title: "T" }), ["--prompt-interactive=- P"])
+  assert.deepEqual(launchArgv("gemini", "P", { resumeId: "s1" }), ["--resume", "s1", "--prompt-interactive=P"])
   assert.throws(() => launchArgv("cursor", "P"), /can't launch cursor/)
   let r = ws("go", "site", "--tool", "cursor")
   assert.match(r.stderr, /--tool must be one of/)

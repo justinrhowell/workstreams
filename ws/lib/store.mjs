@@ -515,11 +515,34 @@ export async function emptyTrash(name) {
 export async function getProcedure(name) {
   const file = path.join(PROC_DIR, `${name}.md`)
   let raw
-  try { raw = await fs.readFile(file, "utf-8") } catch {
+  // Only a file that isn't there is "no procedure"; one that can't be read says why.
+  try { raw = await fs.readFile(file, "utf-8") } catch (e) {
+    if (e.code !== "ENOENT") throw new Error(`${tildify(file)}: ${e.code || e.message}`)
     throw new Error(`No procedure "${name}" (looked in ${tildify(file)})`)
   }
   const { data, content } = parseMd(raw)
   return { name, file, data, body: content.trim() }
+}
+
+// A procedure's name is its file's name without ".md": anything that is one file name (no
+// folder in it, not hidden), so every file a workstream can name is also listed and can be
+// run on its own.
+export const isProcedureName = (n) => typeof n === "string" && n.length > 0 && n.length <= 100 && !n.startsWith(".") && !/[/\\\u0000-\u001f]/.test(n)
+
+// Every procedure in $WS_ROOT/procedures, by name. One ws can't read is listed with its
+// error instead of hiding the others. `vars` is what the text itself asks for.
+export async function listProcedures() {
+  let files = []
+  try { files = await fs.readdir(PROC_DIR) } catch (e) { if (e.code !== "ENOENT") throw e }
+  const out = []
+  for (const f of files.filter((f) => f.endsWith(".md") && isProcedureName(f.slice(0, -3))).sort()) {
+    const name = f.slice(0, -3), file = path.join(PROC_DIR, f)
+    try {
+      const p = await getProcedure(name)
+      out.push({ name, file, description: typeof p.data.description === "string" ? oneLine(p.data.description) : "", vars: variablesIn(p.body), body: p.body })
+    } catch (e) { out.push({ name, file, error: oneLine(e.message) }) }
+  }
+  return out
 }
 
 export function variablesIn(text) {
@@ -527,7 +550,7 @@ export function variablesIn(text) {
 }
 
 export function fillVars(text, vars) {
-  return text.replace(/{{\s*([\w.-]+)\s*}}/g, (m, k) => (k in vars ? String(vars[k]) : m))
+  return text.replace(/{{\s*([\w.-]+)\s*}}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m))
 }
 
 // ----------------------------------------------------------------- open items

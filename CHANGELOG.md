@@ -4,6 +4,15 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+### Added
+- **`ws procedures`** lists the procedures in the data folder: each one's description, the values its text asks for, and the workstreams that name it. `ws procedures <name>` prints one. A file ws can't read is listed with its error instead of hiding the rest.
+- **`ws go --procedure <name> [var=value…]`** runs a procedure on its own: the text opens in your editor, then a session starts with it in the current folder, for no workstream. `ws prompt --procedure <name> [var=value…]` prints it instead. A value the text asks for and wasn't given stops it, by name. ws ties the session to no workstream (a `WS_ID` in the shell is not passed on), so it is filed like any other session started there: under the workstream that claims the folder, else usually in the inbox. `ws go` says which before it starts the tool.
+
+### Fixed
+- **A prompt that starts with a dash reaches the tool as the prompt.** `ws go` passed the edited prompt as a bare argument, so one beginning with `-` (a Markdown list, or a line like `--model=x`) was refused by Claude Code and Codex or read as an option, after the edit was already gone. The prompt now follows `--` for Claude Code and Codex and is attached to `--prompt-interactive=` for Gemini CLI.
+- `{{constructor}}`, `{{toString}}` and the like in a procedure or input slot are values to fill in like any other; they were filled from JavaScript's own object properties.
+- A procedure file that is there but can't be opened says why, instead of "No procedure".
+
 ## 0.5.0 — 2026-12-03
 
 Groups, a grouped `ws ls`, and merging two workstreams into one: for when the list has grown past what you can keep in your head.

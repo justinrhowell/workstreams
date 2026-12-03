@@ -4,6 +4,17 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+Groups and a grouped `ws ls`: for when the list has grown past what you can keep in your head.
+
+**Upgrading:** nothing to migrate. `ws ls` now prints group headings when any workstream shown has a group; `ws ls --flat` is the old list, and scripts should read `ws ls --json`. Restart open agent sessions so they load the new MCP tools, and rebuild the board (`ws board --rebuild`).
+
+### Added
+- **`ws ls` lists workstreams under their groups**, groups by name and workstreams without one last. `ws ls --group <name>` lists one group, `--ungrouped` the ones not sorted yet, `ws ls parked done` the statuses named, `--flat` drops the headings, and `--json` prints one object per workstream. `ws list` is the same command. An option `ws ls` doesn't know is now an error instead of being ignored.
+- **`ws groups`** shows each group with how many workstreams it holds in each status, their open items and the last session.
+- **`ws group set <group> <id…>`, `ws group clear <id…>`, `ws group rename <old> <new>`.** A group exists once a workstream is in it; there is nothing else to create. Renaming a group onto another's name joins the two. Group names match in any case: the field was free text, so "Clients" and "clients" could both be in use; they are now one group, shown with the spelling most of its workstreams use, and `ws new --group`, `ws set <id> group=` and the commands above give a new member that spelling. `ws group rename clients Clients` settles the case for all of them.
+- **The board** has a row of group buttons above the columns (all, each group, no group) and a Group field in a workstream's panel.
+- **MCP:** `ws_list` shows each workstream's group and takes `group` to list one; `ws_set_group` puts workstreams in a group.
+
 ## 0.4.1 — 2026-12-02
 
 Fixes for changes that were recorded late, in the wrong place, or not at all. With sync, update every machine and rebuild the board (`ws board --rebuild`).

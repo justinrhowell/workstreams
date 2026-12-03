@@ -6,6 +6,7 @@ import * as summarize from "@/ws/lib/summarize.mjs"
 import { compose } from "@/ws/lib/compose.mjs"
 import { search } from "@/ws/lib/search.mjs"
 import { waitingItems, waitingNames, isMe } from "@/ws/lib/waiting.mjs"
+import { groupsOf, setGroup } from "@/ws/lib/groups.mjs"
 
 export const STALE_DAYS = 7
 
@@ -21,6 +22,11 @@ export async function boardData() {
     capture.listInbox({ broken }),
     summarize.listQueue(),
   ])
+  // One spelling per group ("Clients" and "clients" are one group): every card carries the
+  // group's own name, and the filter above the columns lists each group once.
+  const sections = groupsOf(list) as { name: string; key: string; workstreams: any[] }[]
+  const groupName = new Map<string, string>()
+  for (const g of sections) for (const w of g.workstreams) groupName.set(w.id, g.name)
   const workstreams = await Promise.all(
     list.map(async (w: any) => {
       const items: Item[] = (await store.readOpen(w.id)).items
@@ -29,7 +35,7 @@ export async function boardData() {
       return {
         id: w.id as string,
         title: w.title as string,
-        group: (w.group as string) || "",
+        group: groupName.get(w.id) || "",
         status: w.status as string,
         waiting_on: (w.waiting_on as string) || "",
         cwd: w.cwd ? store.tildify(w.cwd) : "",
@@ -46,7 +52,8 @@ export async function boardData() {
   )
   const trash = await store.listTrash()
   const waitingOnMe = workstreams.reduce((n, w) => n + w.waitingOnMe, 0)
-  return { workstreams, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length, waitingOnMe }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
+  const groups = sections.filter((g) => g.key).map((g) => g.name)
+  return { workstreams, groups, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length, waitingOnMe }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
 }
 
 export type Board = Awaited<ReturnType<typeof boardData>>
@@ -185,6 +192,11 @@ export async function workstreamAction(id: string, body: any) {
       if (body.waiting_on !== undefined) patch.waiting_on = body.waiting_on === null ? "" : text(body.waiting_on, "waiting on", true) ?? ""
       if (!Object.keys(patch).length) throw new Error("nothing to change")
       return store.updateWorkstream(id, patch)
+    }
+    case "group": {
+      // null or "" takes the workstream out of its group.
+      const group = body.group === null || body.group === "" ? "" : text(body.group, "group")
+      return setGroup([id], group)
     }
     case "log":
       return store.appendLog(id, { summary: text(body.summary, "summary").trim(), tool: "board" })

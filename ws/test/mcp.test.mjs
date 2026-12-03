@@ -25,8 +25,26 @@ const call = async (name, args = {}) => {
 test("lists the expected tools", async () => {
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    "ws_compose", "ws_decide", "ws_find", "ws_inbox", "ws_item_add", "ws_item_close", "ws_item_edit", "ws_list", "ws_log", "ws_review", "ws_review_act", "ws_set_status", "ws_show", "ws_waiting",
+    "ws_compose", "ws_decide", "ws_find", "ws_inbox", "ws_item_add", "ws_item_close", "ws_item_edit", "ws_list", "ws_log", "ws_review", "ws_review_act", "ws_set_group", "ws_set_status", "ws_show", "ws_waiting",
   ])
+})
+
+test("groups: ws_set_group puts workstreams in one, ws_list shows and filters by it", async () => {
+  await store.createWorkstream("side", { title: "Side work", cwd: tmp, prefix: "SD" })
+  assert.match((await call("ws_set_group", { ids: ["demo", "side"], group: "Clients" })).text, /In group "Clients": demo, side/)
+  assert.match((await call("ws_list")).text, /- demo \[active\] \(Clients\) Demo work: 0 open/)
+  assert.match((await call("ws_show", { id: "demo" })).text, /group: Clients/)
+  // Any case names the group, and a new member takes its spelling.
+  assert.match((await call("ws_set_group", { ids: ["side"], group: "clients" })).text, /\(nothing changed\)\. Already so: side/)
+  const one = (await call("ws_list", { group: "CLIENTS" })).text
+  assert.match(one, /- side /)
+  const bad = await call("ws_set_group", { ids: ["demo", "nope"], group: "x" })
+  assert.equal(bad.isError, true)
+  assert.match(bad.text, /No workstream "nope"; nothing was changed/)
+  assert.match((await call("ws_set_group", { ids: ["demo", "side"], group: "" })).text, /No group now: demo, side/)
+  assert.match((await call("ws_list", { group: "" })).text, /- demo \[active\] Demo work/)
+  assert.match((await call("ws_list", { group: "clients" })).text, /No active or waiting workstreams in group "clients"/)
+  await store.deleteWorkstream("side")
 })
 
 test("item lifecycle, log and status round-trip through the files", async () => {

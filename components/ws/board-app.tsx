@@ -31,6 +31,8 @@ export function BoardApp() {
   const [showArchived, setShowArchived] = useState(false)
   const [trash, setTrash] = useState<TrashRow[]>([])
   const [tab, setTab] = useState("board")
+  // Which group the columns show: null is every workstream, "" the ones without a group.
+  const [groupFilter, setGroupFilter] = useState<string | null>(null)
   const [query, setQuery] = useState("")
   const [found, setFound] = useState<SearchResult | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
@@ -112,6 +114,14 @@ export function BoardApp() {
   const stale = board.workstreams.filter((w) => isStale(w, board.staleDays))
   const archived = board.workstreams.filter((w) => w.status === "archived")
   const columns = showArchived ? [...COLUMNS, { status: "archived", label: "Archived", hint: "hidden everywhere else" }] : COLUMNS
+  // A group that was renamed or emptied since it was picked no longer filters anything.
+  const group = groupFilter && !board.groups.includes(groupFilter) ? null : groupFilter
+  const inColumns = board.workstreams.filter((w) => columns.some((c) => c.status === w.status))
+  const groupChips = [
+    { value: null as string | null, label: "All", count: inColumns.length },
+    ...board.groups.map((g) => ({ value: g as string | null, label: g, count: inColumns.filter((w) => w.group === g).length })),
+    { value: "" as string | null, label: "No group", count: inColumns.filter((w) => !w.group).length },
+  ]
   async function restore(name: string) {
     try {
       await api.trashAct({ action: "restore", name })
@@ -187,9 +197,19 @@ export function BoardApp() {
               ))}
             </p>
           )}
+          {board.groups.length > 0 && (
+            <div role="group" aria-label="Show one group" className="mb-3 flex flex-wrap items-center gap-1">
+              <span className="mr-1 text-xs text-muted-foreground">Group</span>
+              {groupChips.map((c) => (
+                <Button key={c.value ?? "\u0000all"} size="sm" variant={group === c.value ? "secondary" : "ghost"} aria-pressed={group === c.value} onClick={() => setGroupFilter(c.value)}>
+                  {c.label} <span className="ml-1 text-xs text-muted-foreground tabular-nums">{c.count}</span>
+                </Button>
+              ))}
+            </div>
+          )}
           <div className={`grid gap-4 md:grid-cols-2 ${showArchived ? "xl:grid-cols-5" : "xl:grid-cols-4"}`}>
             {columns.map((col) => {
-              const cards = board.workstreams.filter((w) => w.status === col.status && (!matched || matched.has(w.id)))
+              const cards = board.workstreams.filter((w) => w.status === col.status && (!matched || matched.has(w.id)) && (group === null || w.group === group))
               return (
                 <section key={col.status} aria-labelledby={`col-${col.status}`}>
                   <h2 id={`col-${col.status}`} className="mb-2 flex items-baseline gap-2 text-sm font-medium">
@@ -252,6 +272,7 @@ export function BoardApp() {
 
       <WorkstreamSheet
         id={selected}
+        groups={board.groups}
         onClose={() => setSelected(null)}
         onCloseFocus={restoreFocus}
         onChange={() => {

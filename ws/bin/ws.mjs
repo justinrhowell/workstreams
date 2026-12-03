@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url"
 import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
+import * as groups from "../lib/groups.mjs"
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
@@ -26,7 +27,13 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                                    and the /park skill to Claude Code when it has none
   ws setup --uninstall [--dry-run] remove ws's hooks, MCP entries, CLI link and its /park skill (your data is kept)
   ws                               pick a workstream, then \`go\`
-  ws ls [--all]                    list workstreams (active + waiting; --all adds parked/done/archived)
+  ws ls [STATUS…] [--all] [--group G | --ungrouped] [--flat] [--json]
+                                   list workstreams under their groups (active + waiting; --all adds parked/done/archived;
+                                   \`ws ls parked done\` lists those; --flat drops the group headings). Also: ws list
+  ws groups [--all] [--json]       the groups, with how many workstreams each holds (--all counts archived ones)
+  ws group set <group> <id…>       put workstreams in a group (the group exists once something is in it)
+  ws group clear <id…>             take workstreams out of their group
+  ws group rename <old> <new>      rename a group; onto another group's name, it joins the two
   ws show <id>                     brief, open items, recent sessions
   ws find <words…> [--ws ID] [--kind item,decision,log,workstream,inbox] [--current] [--limit N] [--json]
                                    search titles, items, decisions, session logs and the inbox ("quoted phrase"; BG-3 finds that ID)
@@ -84,6 +91,7 @@ const { values: opt, positionals: args } = parseArgs({
     closed: { type: "string" }, added: { type: "string" }, ws: { type: "string" }, kind: { type: "string" }, current: { type: "boolean" }, limit: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
+    ungrouped: { type: "boolean" }, flat: { type: "boolean" },
   },
 })
 
@@ -114,22 +122,88 @@ function reportBroken(broken) {
   for (const b of broken) console.error(`✗ ${b.id}: ${b.error} (skipped; fix the file or run ws doctor)`)
 }
 
-async function cmdLs() {
+// --group needs a name: with none after it, the option parser hands back `true`.
+function groupOpt() {
+  if (opt.group === undefined) return undefined
+  if (typeof opt.group !== "string" || !opt.group.trim()) die("--group needs a name (see `ws groups`)")
+  return opt.group
+}
+
+const lsRow = (w, open) =>
+  `${bold(w.id.padEnd(26))} ${w.status.padEnd(8)} ${String(open).padStart(2)} open  ${dim(ago(w.lastActivity).padStart(4))}  ${w.title}` +
+  (w.waiting_on ? dim(`  — waiting on ${w.waiting_on}`) : "")
+
+// Returns the workstreams in the order printed (the picker counts along that order).
+async function cmdLs(statuses = []) {
   const broken = []
   const all = await store.listWorkstreams({ broken })
   reportBroken(broken)
-  const shown = all.filter((w) => opt.all || ["active", "waiting"].includes(w.status))
-  if (!shown.length) return console.log(`No workstreams yet. Create one: ws new <id> --title "…" --cwd <dir>`)
-  for (const w of shown) {
-    const open = (await store.readOpen(w.id)).items.filter((i) => !i.done).length
-    console.log(
-      `${bold(w.id.padEnd(26))} ${w.status.padEnd(8)} ${String(open).padStart(2)} open  ${dim(ago(w.lastActivity).padStart(4))}  ${w.title}` +
-      (w.waiting_on ? dim(`  — waiting on ${w.waiting_on}`) : ""),
-    )
+  for (const s of statuses) if (!store.STATUSES.includes(s)) die(`ws ls: "${s}" isn't a status (${store.STATUSES.join(", ")}). To list one group: ws ls --group ${s}`)
+  const group = groupOpt()
+  if (group !== undefined && opt.ungrouped) die("--group and --ungrouped can't be used together")
+  const inScope = (w) => (group === undefined || groups.groupKey(w.group) === groups.groupKey(group)) && (!opt.ungrouped || !w.group)
+  const inStatus = (w) => (statuses.length ? statuses.includes(w.status) : opt.all || ["active", "waiting"].includes(w.status))
+  const shown = all.filter((w) => inScope(w) && inStatus(w))
+  const openOf = async (w) => (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+  // Group headings unless one group (or none) was asked for, or no workstream shown has one.
+  const sections = groups.groupsOf(shown)
+  const grouped = !opt.flat && group === undefined && !opt.ungrouped && sections.some((g) => g.key)
+  const ordered = grouped ? sections.flatMap((g) => g.workstreams) : shown
+  if (opt.json) {
+    const rows = []
+    for (const w of ordered) rows.push({ id: w.id, title: w.title, group: w.group, status: w.status, waiting_on: w.waiting_on, open: await openOf(w), last_activity: new Date(w.lastActivity).toISOString(), cwd: w.cwd ? store.tildify(w.cwd) : "" })
+    console.log(JSON.stringify(rows, null, 2))
+    return ordered
+  }
+  if (!all.length) return console.log(`No workstreams yet. Create one: ws new <id> --title "…" --cwd <dir>`)
+  if (!shown.length) {
+    const hidden = all.filter(inScope).length
+    const what = group !== undefined ? ` in group "${group}"` : opt.ungrouped ? " without a group" : ""
+    if (group !== undefined && !hidden) return console.log(`No group "${group}". See: ws groups`)
+    return console.log(`No ${statuses.length ? statuses.join(" or ") : "active or waiting"} workstreams${what}.${hidden && !statuses.length && !opt.all ? ` ${hidden} parked, done or archived: add --all` : ""}`)
+  }
+  for (const [n, g] of (grouped ? sections : [{ workstreams: shown }]).entries()) {
+    if (grouped) console.log(`${n ? "\n" : ""}${bold(g.name || "(no group)")}  ${dim(String(g.workstreams.length))}`)
+    for (const w of g.workstreams) console.log(lsRow(w, await openOf(w)))
   }
   const c = await counts()
   if (c) console.log(`\n${c}`)
-  return shown
+  return ordered
+}
+
+async function cmdGroups() {
+  const broken = []
+  const all = await store.listWorkstreams({ broken })
+  reportBroken(broken)
+  const rows = await groups.groupSummary(all, { all: !!opt.all })
+  if (opt.json) return console.log(JSON.stringify(rows.map((r) => ({ group: r.name, total: r.total, counts: r.counts, open: r.open, last_activity: new Date(r.lastActivity).toISOString(), workstreams: r.ids })), null, 2))
+  if (!rows.some((r) => r.name)) {
+    return console.log(`No groups yet${rows.length ? ` (${rows[0].total} workstream${rows[0].total === 1 ? "" : "s"} without one)` : ""}. Make one by putting workstreams in it: ws group set <group> <id…>`)
+  }
+  const width = Math.max(10, ...rows.map((r) => (r.name || "(no group)").length))
+  for (const r of rows) {
+    const by = store.STATUSES.filter((s) => r.counts[s]).map((s) => `${r.counts[s]} ${s}`).join(" · ")
+    console.log(`${bold((r.name || "(no group)").padEnd(width))}  ${String(r.total).padStart(3)}  ${by.padEnd(44)} ${String(r.open).padStart(3)} open  ${dim(ago(r.lastActivity).padStart(4))}`)
+  }
+  console.log(dim(`\nws ls --group <group> · ws ls --ungrouped · ws group set <group> <id…> · ws group rename <old> <new>`))
+}
+
+async function cmdGroup(sub, rest) {
+  if (sub === "set" || sub === "add") {
+    const name = store.oneLine(need(rest[0], "<group>"))
+    if (!name) die("group name is empty (to take workstreams out of their group: ws group clear <id…>)")
+    const r = await groups.setGroup(need(rest.length > 1 && rest.slice(1), "<id…>"), name)
+    console.log(`${bold(r.group)}: ${r.changed.length ? `added ${r.changed.join(", ")}` : "nothing to change"}${r.unchanged.length ? dim(`  (already there: ${r.unchanged.join(", ")})`) : ""}`)
+    if (r.group !== name) console.log(dim(`Stored as "${r.group}", the spelling the group already uses. To change it: ws group rename ${JSON.stringify(r.group)} ${JSON.stringify(name)}`))
+  } else if (sub === "clear" || sub === "remove" || sub === "rm") {
+    const r = await groups.setGroup(need(rest.length && rest, "<id…>"), "")
+    console.log(r.changed.length ? `No group now: ${r.changed.join(", ")}` : "None of them was in a group.")
+  } else if (sub === "rename") {
+    const r = await groups.renameGroup(need(rest[0], "<old>"), need(rest[1], "<new>"))
+    console.log(r.changed.length ? `${bold(r.group)}: ${r.changed.length} workstream${r.changed.length === 1 ? "" : "s"} ${r.joined ? "now in one group" : "renamed"} (${r.changed.join(", ")})` : `Every workstream in it is already under "${r.group}".`)
+  } else if (!sub || sub === "ls") {
+    await cmdGroups()
+  } else die(`unknown: ws group ${sub}. Use: ws group set <group> <id…> | clear <id…> | rename <old> <new>. To list one group: ws ls --group ${sub}`)
 }
 
 async function cmdShow(id) {
@@ -247,10 +321,16 @@ async function cmdPick() {
   await cmdGo(w.id)
 }
 
+// --group on a new workstream: an existing group's own spelling when there is one.
+async function newGroup() {
+  const g = groupOpt()
+  return g === undefined ? undefined : groups.canonicalGroup(g, await store.listWorkstreams({ logs: false }))
+}
+
 async function cmdNew(id) {
   if (opt.tool && !TOOLS.includes(opt.tool)) die(`--tool must be one of ${TOOLS.join(", ")}`)
   const w = await store.createWorkstream(need(id, "<id>"), {
-    title: opt.title || id, group: opt.group, cwd: opt.cwd && store.tildify(path.resolve(store.expand(opt.cwd))),
+    title: opt.title || id, group: await newGroup(), cwd: opt.cwd && store.tildify(path.resolve(store.expand(opt.cwd))),
     prefix: opt.prefix, tool: opt.tool,
   })
   console.log(`Created ${store.tildify(w.file)}\nAdd sources/procedure/vars there, then: ws prompt ${id}`)
@@ -275,6 +355,8 @@ async function cmdSet(id, pairs) {
   // Same as `ws new --cwd`: a relative folder would be resolved against each session's own
   // folder by the hooks, so `cwd=.` would claim every session on the machine.
   if (patch.cwd) patch.cwd = store.tildify(path.resolve(store.expand(patch.cwd)))
+  // One spelling per group, as `ws group set` keeps it ("group=" still clears it).
+  if (patch.group?.trim()) patch.group = groups.canonicalGroup(patch.group, await store.listWorkstreams({ logs: false }))
   await store.updateWorkstream(need(id, "<id>"), patch)
   console.log(`Updated ${id}: ${Object.keys(patch).join(", ")}`)
 }
@@ -401,7 +483,7 @@ async function cmdInbox(sub, a, b, rest) {
     console.log(`Linked to ${id}: ${store.tildify(await capture.assignInbox(r, id, rest.join(" ")))}`)
   } else if (sub === "new") {
     const r = pickRow(a)
-    await store.createWorkstream(need(b, "<id>"), { title: opt.title || r.title || b, cwd: r.cwd, group: opt.group, prefix: opt.prefix, tool: r.tool })
+    await store.createWorkstream(need(b, "<id>"), { title: opt.title || r.title || b, cwd: r.cwd, group: await newGroup(), prefix: opt.prefix, tool: r.tool })
     console.log(`Created ${b}; ` + `linked: ${store.tildify(await capture.assignInbox(r, b))}`)
   } else if (sub === "ignore") {
     const r = pickRow(a)
@@ -819,6 +901,10 @@ const ONLY = {
   board: ["install", "uninstall", "rebuild", "status", "dev", "port", "no-open", "help"],
   sync: ["status", "quiet", "wait", "install", "uninstall", "json", "help"],
   waiting: ["me", "all", "json", "help"],
+  ls: ["all", "group", "ungrouped", "flat", "json", "help"],
+  list: ["all", "group", "ungrouped", "flat", "json", "help"],
+  groups: ["all", "json", "help"],
+  group: ["all", "json", "help"],
 }
 
 async function cmdSync() {
@@ -916,7 +1002,9 @@ try {
   else if (cmd === "version") console.log(JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf-8")).version)
   else if (!cmd) await cmdPick()
   else if (cmd === "setup") await cmdSetup()
-  else if (cmd === "ls") await cmdLs()
+  else if (cmd === "ls" || cmd === "list") await cmdLs(rest)
+  else if (cmd === "groups") await cmdGroups()
+  else if (cmd === "group") await cmdGroup(rest[0], rest.slice(1))
   else if (cmd === "show") await cmdShow(need(rest[0], "<id>"))
   else if (cmd === "find" || cmd === "search") await cmdFind(rest)
   else if (cmd === "prompt") await cmdPrompt(need(rest[0], "<id>"))

@@ -651,11 +651,14 @@ export async function processJob(job, cfg) {
   return { file, proposal }
 }
 
-// The session's log in the workstream its own was merged into: the copy keeps the file name
-// unless that name was taken there, so the session decides.
+// The session's log in the workstream its own was merged into. The copy the merge made says
+// where it came from, so it is chosen ahead of a log the target already had for that session;
+// it keeps the file name unless that name was taken there.
 function movedLog(ws, job) {
   const name = job.log ? String(job.log).split(/[\\/]/).pop() : null
-  const mine = ws.logs.filter((l) => l.session === job.session)
+  const all = ws.logs.filter((l) => l.session === job.session)
+  const copies = all.filter((l) => l.merged_from === job.ws)
+  const mine = copies.length ? copies : all
   const log = mine.find((l) => path.basename(l.file) === name) || mine.at(-1)
   return log ? log.file : undefined
 }

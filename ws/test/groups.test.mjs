@@ -184,3 +184,23 @@ test("a group named before names were checked can still be joined and renamed; a
   assert.equal(groups.groupsOf(list).find((g) => g.key === "ops").name, "Ops")
   assert.equal(groups.groupsOf([...list].reverse()).find((g) => g.key === "ops").name, "Ops")
 })
+
+test("renameGroup leaves alone a workstream that moved to another group while it ran", async (t) => {
+  for (const id of ["race-a", "race-b"]) await store.createWorkstream(id, { title: id, cwd: path.join(tmp, id), group: "Racing" })
+  const file = path.join(store.wsDir("race-b"), "WORKSTREAM.md")
+  const mkdir = fs.mkdir.bind(fs)
+  let moved = false
+  // Another writer gets in just before renameGroup takes race-b's lock.
+  t.mock.method(fs, "mkdir", async (p, ...rest) => {
+    if (!moved && String(p) === file + ".lock") {
+      moved = true
+      await fs.writeFile(file, (await fs.readFile(file, "utf-8")).replace(/^group: .*$/m, "group: Elsewhere"))
+    }
+    return mkdir(p, ...rest)
+  })
+  const r = await groups.renameGroup("Racing", "Raced")
+  assert.equal(moved, true)
+  assert.deepEqual(r.changed, ["race-a"])
+  assert.equal(await groupOf("race-a"), "Raced")
+  assert.equal(await groupOf("race-b"), "Elsewhere")
+})

@@ -768,6 +768,20 @@ test("a summary queued for a workstream merged elsewhere (another machine's queu
     const moved = (await store.getWorkstream("new-t")).logs.find((l) => l.session === session)
     assert.equal(path.basename(p.log), path.basename(moved.file))
     assert.equal(moved.merged_from, "old-t")
+    // The same session left a log in both, under one file name: the copy the merge made gets
+    // another name, and it is the one the summary belongs to, not the target's own.
+    await mk("old-t2", { prefix: "OTT" })
+    await mk("new-t2", { prefix: "NTT" })
+    const s2 = "55555555-5555-6666-7777-999999999999"
+    const theirs = await store.appendLog("old-t2", { summary: "(auto) session ended without notes", tool: "claude", session: s2 })
+    const own = await store.appendLog("new-t2", { summary: "What the session noted in the target itself.", tool: "claude", session: s2 })
+    assert.equal(path.basename(own), path.basename(theirs))
+    await mergeWorkstream("old-t2", "new-t2")
+    await sum.processJob({ ws: "old-t2", session: s2, tool: "claude", transcript: t, log: theirs }, cfg)
+    const [p2] = await sum.listProposals("new-t2")
+    const copy = (await store.getWorkstream("new-t2")).logs.find((l) => l.session === s2 && l.merged_from === "old-t2")
+    assert.notEqual(path.basename(copy.file), path.basename(own))
+    assert.equal(path.basename(p2.log), path.basename(copy.file))
     // Still dropped when the workstream is simply gone.
     assert.deepEqual(await sum.processJob({ ws: "never-was", session, tool: "claude", transcript: t }, cfg), { skipped: "workstream no longer exists" })
   } finally { server.close() }
@@ -790,7 +804,68 @@ test("the fingerprint covers what moves, not only what the preview prints", asyn
   assert.equal((await mergeWorkstream("old-u", "new-u", { expect: q.fingerprint })).applied, true)
 })
 
+test("a session of a merged workstream whose folder lies inside another workstream's follows the merge, not the folder", async () => {
+  await mk("nest-a", { prefix: "NA" })
+  const sub = path.join(dirOf("nest-a"), "sub")
+  await fs.mkdir(sub, { recursive: true })
+  await store.createWorkstream("nest-b", { title: "Nested", cwd: sub, prefix: "NB" })
+  await mk("nest-c", { prefix: "NC" })
+  assert.match(await cap.startContext({ tool: "claude", session_id: "sess-nested", cwd: sub }), /workstream "nest-b"/)
+  await mergeWorkstream("nest-b", "nest-c")
+  // With nest-b gone, nest-a's folder contains the session's: the start record still decides.
+  let r = await cap.captureSession({ tool: "claude", session_id: "sess-nested", cwd: sub,
+    transcript_path: await transcript("nested", [{ name: "Edit", input: { file_path: path.join(sub, "x.md") } }]) })
+  assert.equal(r.ws, "nest-c")
+  // A session that starts there after the merge is the folder's.
+  assert.match(await cap.startContext({ tool: "claude", session_id: "sess-nested-later", cwd: sub }), /workstream "nest-a"/)
+  r = await cap.captureSession({ tool: "claude", session_id: "sess-nested-later", cwd: sub,
+    transcript_path: await transcript("nested-later", [{ name: "Edit", input: { file_path: path.join(sub, "y.md") } }]) })
+  assert.equal(r.ws, "nest-a")
+})
+
+test("the fingerprint covers which read-first sources would be added, not only how many", async () => {
+  const one = path.join(tmp, "fp-one.md"), two = path.join(tmp, "fp-two.md")
+  await fs.writeFile(one, "# One\n")
+  await fs.writeFile(two, "# Two\n")
+  await mk("fp-a", { sources: [{ path: one }] })
+  await mk("fp-b")
+  const p = await mergeWorkstream("fp-a", "fp-b", { dryRun: true })
+  await store.updateWorkstream("fp-a", (data) => { data.sources = [{ path: two }] })
+  const q = await mergeWorkstream("fp-a", "fp-b", { dryRun: true })
+  assert.deepEqual(describeMerge(q), describeMerge(p)) // "1 read-first source added" both times
+  assert.notEqual(q.fingerprint, p.fingerprint)
+  await assert.rejects(mergeWorkstream("fp-a", "fp-b", { expect: p.fingerprint }), /changed since the merge was shown/)
+  assert.deepEqual((await store.getWorkstream("fp-b")).sources || [], [])
+})
+
+test("an id whose workstream is there but can't be read still means itself", async () => {
+  await mk("unr-a", { prefix: "UA" })
+  await mk("unr-b", { prefix: "UB" })
+  await mergeWorkstream("unr-a", "unr-b")
+  assert.equal(store.mergedInto(await store.listWorkstreams({ logs: false }), "unr-a"), "unr-b")
+  // Made again, then its WORKSTREAM.md damaged: it drops out of the list, but it is not gone.
+  await mk("unr-a", { prefix: "UA" })
+  const file = path.join(store.wsDir("unr-a"), "WORKSTREAM.md")
+  await fs.writeFile(file, "---\ntitle: [not closed\n---\n")
+  const list = await store.listWorkstreams({ logs: false, broken: [] })
+  assert.equal(list.some((w) => w.id === "unr-a"), false)
+  assert.equal(store.mergedInto(list, "unr-a"), null)
+  await fs.rm(store.wsDir("unr-a"), { recursive: true })
+})
+
 // ------------------------------------------------------------ CLI and MCP
+test("ws merge --json never asks: without --yes it stops and prints nothing to stdout", async () => {
+  await mk("jq-a", { prefix: "JA" })
+  await mk("jq-b", { prefix: "JB" })
+  const r = ws("merge", "jq-a", "jq-b", "--json")
+  assert.notEqual(r.status, 0)
+  assert.equal(r.stdout, "")
+  assert.match(r.stderr, /Nothing was changed\. With --json: --dry-run shows what would move, --yes merges\./)
+  assert.equal((await store.getWorkstream("jq-a")).id, "jq-a")
+  assert.equal(JSON.parse(ws("merge", "jq-a", "jq-b", "--json", "--dry-run").stdout).applied, false)
+  assert.equal(JSON.parse(ws("merge", "jq-a", "jq-b", "--json", "--yes").stdout).applied, true)
+})
+
 test("ws merge: shows the preview, changes nothing without --yes, then merges", async () => {
   await mk("old-z", { prefix: "OZ" })
   await mk("new-z", { prefix: "NZ" })

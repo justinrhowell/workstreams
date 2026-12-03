@@ -82,9 +82,12 @@ export async function renameGroup(from, to) {
   if (!list.some((w) => groupKey(w.group) === fromKey)) throw new Error(`No group "${store.oneLine(from)}" (see \`ws groups\`)`)
   const changed = []
   for (const w of list) {
-    if (![fromKey, toKey].includes(groupKey(w.group)) || store.oneLine(w.group) === name) continue
-    await store.updateWorkstream(w.id, { group: name })
-    changed.push(w.id)
+    const mine = (g) => [fromKey, toKey].includes(groupKey(g)) && store.oneLine(g) !== name
+    if (!mine(w.group)) continue
+    // Looked at again under the lock: one moved to another group since the list was read stays there.
+    let did = false
+    await store.updateWorkstream(w.id, (data) => { if (mine(data.group)) { data.group = name; did = true } })
+    if (did) changed.push(w.id)
   }
   return { group: name, changed, joined: fromKey !== toKey && list.some((w) => groupKey(w.group) === toKey) }
 }

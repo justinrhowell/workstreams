@@ -544,6 +544,7 @@ async function cmdMerge(fromId, intoId) {
   if (opt["dry-run"]) return console.log(opt.json ? JSON.stringify(preview, null, 2) : describeMerge(preview).join("\n"))
   if (!opt.json) console.log(describeMerge(preview).join("\n"))
   if (!opt.yes) {
+    if (opt.json) die(`Nothing was changed. With --json: --dry-run shows what would move, --yes merges.`)
     if (!process.stdin.isTTY) die(`\nNothing was changed. To merge: ws merge ${fromId} ${intoId} --yes`)
     const a = await ask(`\nMerge ${fromId} into ${intoId}? [y/N] `)
     if (!/^y/i.test(a)) die("Not merged.")

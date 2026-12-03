@@ -257,7 +257,7 @@ function foldSettings(data, brief, from, at, skipSources = new Set()) {
     else if (String(m.at || "") > String(mine.at || "")) list2 = list2.map((x) => (x === mine ? m : x))
   }
   data.merged_from = [...list2.filter((x) => x.id !== from.id), { id: from.id, title: from.title, at }]
-  return { brief, changes }
+  return { brief, changes, sources: more.map((s) => [s.path, s.section || ""]) }
 }
 
 // Everything the merge would do, without doing it. Throws when it can't be done.
@@ -318,7 +318,7 @@ export async function planMerge(fromId, intoId, { acrossShares = false } = {}) {
   }
   // Names what the person was shown and what would move with it (the records in full, the
   // text of each log and draft); an apply that carries it stops if any of that changed.
-  const payload = [src.open.items, src.decisions.decisions, from.brief, logs.map((l) => l.text), drafts.map((d) => d.text)]
+  const payload = [src.open.items, src.decisions.decisions, from.brief, logs.map((l) => l.text), drafts.map((d) => d.text), settings.sources]
   const fingerprint = createHash("sha256").update(JSON.stringify([summary, payload])).digest("hex").slice(0, 16)
   return { from, into, items, decisions, map, logs, logNames, drafts, jobs, data, skipSources, brief: settings.brief, summary, fingerprint }
 }

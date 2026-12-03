@@ -40,7 +40,8 @@ set it up, and it needs nothing but git and an SSH-reachable (or local) git remo
   the main data folder and a share (or between two shares) is refused unless you pass
   `--across-shares`, since it would move one side's notes to wherever the other syncs.
   Two machines that each merge a different workstream into the same one before syncing both
-  keep their items, decisions and logs, but `merged_from` is one field, so one machine's entry
+  keep their items, decisions and logs (two logs that land under one file name with different
+  text stop the sync like any other log conflict), but `merged_from` is one field, so one machine's entry
   wins: the other old id stops saying where it went, so a session still running in it goes to
   the inbox and a summary still queued for it is dropped.
 

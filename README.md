@@ -63,7 +63,7 @@ ws ls --all                 # parked, done and archived ones too; `ws ls parked`
 ws groups                   # each group: how many workstreams, in which status, how many open items
 ws group set clients site shop     # put two workstreams in the group "clients" (this creates it)
 ws ls --ungrouped           # what hasn't been sorted yet
-ws merge shop-old shop      # preview: what would move from shop-old into shop
+ws merge shop-old shop --dry-run   # what would move from shop-old into shop
 ws merge shop-old shop --yes
 ```
 

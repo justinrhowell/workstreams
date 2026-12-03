@@ -316,23 +316,28 @@ async function recordStart(session, wsId) {
   } catch {}
 }
 
+// What the start hook recorded for this session, or null.
+async function startRecord(session) {
+  const file = session && startedFile(session)
+  if (!file) return null
+  let rec
+  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
+  return rec?.session === session ? rec : null
+}
+
+// The session's workstream was merged into another while it ran: it is that one's session
+// now, whichever folder that one keeps.
+function mergedStart(list, rec) {
+  if (!rec || list.some((x) => x.id === rec.ws)) return null
+  const into = list.find((x) => x.id === store.mergedInto(list, rec.ws))
+  return into && into.status !== "archived" ? into.id : null
+}
+
 // The recorded workstream still counts while it is the same one in the same place: it
 // exists, isn't archived, and its folder still holds the session's.
-async function startedIn(list, session, cwd) {
-  if (!session) return null
-  let rec
-  const file = startedFile(session)
-  if (!file) return null
-  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
-  if (rec?.session !== session) return null
-  const w = list.find((x) => x.id === rec.ws)
-  if (!w) {
-    // Merged into another workstream while the session ran: it is that one's session now,
-    // whichever folder that one keeps.
-    const into = list.find((x) => x.id === store.mergedInto(list, rec.ws))
-    return into && into.status !== "archived" ? into.id : null
-  }
-  if (w.status === "archived" || !w.cwd || !path.isAbsolute(w.cwd) || !under(cwd, w.cwd)) return null
+function startedIn(list, rec, cwd) {
+  const w = rec && list.find((x) => x.id === rec.ws)
+  if (!w || w.status === "archived" || !w.cwd || !path.isAbsolute(w.cwd) || !under(cwd, w.cwd)) return null
   return w.id
 }
 
@@ -441,8 +446,12 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
   // Started for a workstream (WS_ID) that was merged into another since: it means that one.
   if (wsId) wsId = store.mergedInto(list, wsId) || wsId
-  // A live workstream that claims the folder decides; else the one that claimed this session when it started.
-  const byFolder = matchWorkstream(list, cwd, wsId).link || (await startedIn(list, session_id, cwd))
+  // A session whose own workstream was merged away follows it, ahead of the folder: with that
+  // workstream gone, a workstream whose folder contains its folder would claim the session.
+  // Otherwise a live workstream that claims the folder decides; else the one that claimed
+  // this session when it started.
+  const rec = await startRecord(session_id)
+  const byFolder = (wsId ? null : mergedStart(list, rec)) || matchWorkstream(list, cwd, wsId).link || startedIn(list, rec, cwd)
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)

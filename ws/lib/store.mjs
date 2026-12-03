@@ -1,7 +1,7 @@
 // Workstream store: markdown files on disk.
 // Layout (see docs/ARCHITECTURE.md):  $WS_ROOT/ws/<id>/{WORKSTREAM.md, open.md, log/*.md}
 //                        $WS_ROOT/procedures/<name>.md
-import { promises as fs, constants as fsConstants, readFileSync, realpathSync } from "node:fs"
+import { promises as fs, constants as fsConstants, existsSync, readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import matter from "gray-matter"
@@ -266,9 +266,10 @@ export function assertId(id) {
 
 // Where a workstream that no longer exists went: the id of the workstream that names it in
 // `merged_from` (written by `ws merge`). Null when none does, or when a workstream with that
-// id exists (again): a live id always means itself.
+// id exists (again): a live id always means itself, also one whose WORKSTREAM.md can't be
+// read just now (it is missing from `list`, but it is there).
 export function mergedInto(list, id) {
-  if (!isId(id) || list.some((w) => w.id === id)) return null
+  if (!isId(id) || list.some((w) => w.id === id) || existsSync(path.join(wsDir(id), "WORKSTREAM.md"))) return null
   // An id can be merged, made again and merged somewhere else: the latest merge is where it went.
   let best = null
   for (const w of list) for (const m of Array.isArray(w.data?.merged_from) ? w.data.merged_from : []) {

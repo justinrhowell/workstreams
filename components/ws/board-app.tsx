@@ -114,7 +114,9 @@ export function BoardApp() {
   const stale = board.workstreams.filter((w) => isStale(w, board.staleDays))
   const archived = board.workstreams.filter((w) => w.status === "archived")
   const columns = showArchived ? [...COLUMNS, { status: "archived", label: "Archived", hint: "hidden everywhere else" }] : COLUMNS
-  // A group that was renamed or emptied since it was picked no longer filters anything.
+  // A group that was renamed or emptied since it was picked no longer filters anything, and
+  // is forgotten, so the filter doesn't come back on its own if a group of that name is made later.
+  if (groupFilter && !board.groups.includes(groupFilter)) setGroupFilter(null)
   const group = groupFilter && !board.groups.includes(groupFilter) ? null : groupFilter
   const inColumns = board.workstreams.filter((w) => columns.some((c) => c.status === w.status))
   const groupChips = [

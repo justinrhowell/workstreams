@@ -262,8 +262,12 @@ function openUrl(url) {
 // --procedure NAME [var=value…]: a procedure on its own. Anything else after it is a mistake
 // worth naming: a workstream id there would be dropped without a word.
 function procedureArgs(cmd, rest) {
-  // With nothing after it the parser hands back `true`, or the next option as if it were the name.
-  if (typeof opt.procedure !== "string" || !opt.procedure.trim() || opt.procedure.startsWith("-")) die("--procedure needs a name (see `ws procedures`)")
+  // With nothing after it the parser hands back `true`, or the next option as if it were the
+  // name. The name is the file's, letter for letter (its own spaces too); site-qa.md means site-qa.
+  const name = typeof opt.procedure === "string" ? opt.procedure.replace(/\.md$/, "") : ""
+  // A name may start with a dash (--procedure=-draft) when that file is there.
+  const isOption = name.startsWith("-") && !existsSync(path.join(store.PROC_DIR, `${name}.md`))
+  if (!name.trim() || isOption) die("--procedure needs a name (see `ws procedures`)")
   if (opt.resume) die(`ws ${cmd} --procedure starts a new session; --resume is for a workstream (ws go <id> --resume)`)
   // An option that would be dropped without a word is refused instead.
   const takes = cmd === "go" ? ["procedure", "claude", "codex", "gemini", "tool", "help"] : ["procedure", "no-copy", "help"]
@@ -276,8 +280,7 @@ function procedureArgs(cmd, rest) {
     if (!m) die(`ws ${cmd} --procedure runs the procedure on its own, for no workstream, and takes only var=value after it (got "${a}").\nFor a workstream: ws ${cmd} ${a}  (it uses the procedure its WORKSTREAM.md names)`)
     vars[m[1]] = m[2]
   }
-  // The file's name is fine too: site-qa.md means site-qa.
-  return { name: opt.procedure.trim().replace(/\.md$/, ""), vars }
+  return { name, vars }
 }
 
 async function cmdProcedures(name) {

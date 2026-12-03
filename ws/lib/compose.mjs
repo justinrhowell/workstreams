@@ -94,7 +94,10 @@ export async function composeProcedure(name, vars = {}) {
   // The file's own name, letter for letter: a disk that ignores case would otherwise take
   // TIDY for tidy here and not on another machine.
   let names = []
-  try { names = await fs.readdir(PROC_DIR) } catch {}
+  // No folder means no procedures; a folder that can't be read says so.
+  try { names = await fs.readdir(PROC_DIR) } catch (e) {
+    if (e.code !== "ENOENT") throw new Error(`${tildify(PROC_DIR)} can't be read: ${e.code || e.message}`)
+  }
   if (!names.includes(`${name}.md`)) throw new Error(`No procedure "${name}" (looked in ${tildify(path.join(PROC_DIR, `${name}.md`))})`)
   const proc = await getProcedure(name)
   if (!proc.body) throw new Error(`Procedure "${name}" is empty (${tildify(proc.file)})`)

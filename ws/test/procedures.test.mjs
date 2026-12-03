@@ -38,6 +38,7 @@ await proc("broken", "---\ndescription: [not closed\n---\nText.\n")
 await proc("bullets", "- Check every link\n- Check every form\n")
 await proc("_draft", "A draft.\n")
 await proc("site qa", "With a space in its name.\n")
+await proc("-draft", "Named with a dash first.\n")
 await proc("constructor", "Named like something every object has: {{toString}}.\n")
 await fs.writeFile(path.join(store.PROC_DIR, "notes.txt"), "not a procedure")
 await fs.writeFile(path.join(store.PROC_DIR, ".hidden.md"), "not listed")
@@ -70,7 +71,7 @@ test("with no procedures folder: an empty list, and how to start", () => {
 test("the list: every file a workstream could name, with its description, the values its text asks for and who uses it", async () => {
   const list = await store.listProcedures()
   // Hidden files and other kinds of file are not procedures; odd but usable names are.
-  assert.deepEqual(list.map((p) => p.name), ["_draft", "broken", "bullets", "constructor", "site qa", "site-qa", "tidy"])
+  assert.deepEqual(list.map((p) => p.name), ["-draft", "_draft", "broken", "bullets", "constructor", "site qa", "site-qa", "tidy"])
   assert.ok(list.find((p) => p.name === "broken").error) // one bad file doesn't hide the rest
   const qa = list.find((p) => p.name === "site-qa")
   assert.deepEqual(qa.vars, ["url", "env"]) // what the text asks for, not what the front matter lists
@@ -138,6 +139,11 @@ test("composeProcedure: fills the values once, names the ones missing, refuses o
   assert.equal(store.fillVars("{{toString}} {{a}}", { a: "1" }), "{{toString}} 1")
   for (const bad of ["../site-qa", "a/b", ".hidden", "", "x\ny"]) await assert.rejects(composeProcedure(bad), /is not a procedure name/)
   await assert.rejects(composeProcedure("missing"), /No procedure "missing"/)
+  // A procedures folder that can't be read says so, instead of "No procedure".
+  if (process.getuid?.() !== 0) {
+    await fs.chmod(store.PROC_DIR, 0o000)
+    try { await assert.rejects(composeProcedure("tidy"), /procedures can't be read: EACCES/) } finally { await fs.chmod(store.PROC_DIR, 0o755) }
+  }
   await proc("blank", "---\ndescription: Nothing yet\n---\n")
   try { await assert.rejects(composeProcedure("blank"), /is empty/) } finally { await fs.rm(path.join(store.PROC_DIR, "blank.md")) }
 })
@@ -148,6 +154,12 @@ test("ws prompt --procedure prints the filled text and nothing of any workstream
   assert.equal(r.stdout, "Open example.test on a=b and check every page.\n")
   assert.equal(ws(["prompt", "--procedure", "site qa", "--no-copy"]).stdout, "With a space in its name.\n")
   assert.equal(ws(["prompt", "--procedure", "_draft.md", "--no-copy"]).stdout, "A draft.\n")
+  // A name that starts with a dash, given attached so it can't be taken for an option.
+  assert.equal(ws(["prompt", "--procedure=-draft", "--no-copy"]).stdout, "Named with a dash first.\n")
+  // Letter for letter: spaces around a name are part of it, not trimmed to another procedure's.
+  const spaced = ws(["prompt", "--procedure", " tidy ", "--no-copy"])
+  assert.equal(spaced.stdout, "")
+  assert.match(spaced.stderr, /No procedure " tidy "/)
   const need = ws(["prompt", "--procedure", "site-qa", "--no-copy"])
   assert.equal(need.status, 1)
   assert.equal(need.stdout, "")

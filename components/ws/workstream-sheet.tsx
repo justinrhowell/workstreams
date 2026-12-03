@@ -15,13 +15,14 @@ import { api, itemAge, ago, type Detail } from "./api"
 import { ProposalCard } from "./review-list"
 import { LoadError, errorText } from "./load-error"
 
-type Props = { id: string | null; onClose: () => void; onCloseFocus?: () => void; onChange: () => void; onError: (m: string) => void }
+type Props = { id: string | null; groups?: string[]; onClose: () => void; onCloseFocus?: () => void; onChange: () => void; onError: (m: string) => void }
 
-export function WorkstreamSheet({ id, onClose, onCloseFocus, onChange, onError }: Props) {
+export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChange, onError }: Props) {
   const [d, setD] = useState<Detail | null>(null)
   const [newItem, setNewItem] = useState("")
   const [newWaiting, setNewWaiting] = useState("")
   const [waitingOn, setWaitingOn] = useState("")
+  const [group, setGroup] = useState("")
   // null: the workstream's own tool (what plain `ws go <id>` launches).
   const [picked, setTool] = useState<"claude" | "codex" | "gemini" | null>(null)
   const [busy, setBusy] = useState(false)
@@ -38,6 +39,7 @@ export function WorkstreamSheet({ id, onClose, onCloseFocus, onChange, onError }
       if (current.current !== id) return
       setD(data)
       setWaitingOn(data.waiting_on)
+      setGroup(data.group)
       setLoadError(null)
     } catch (e) {
       if (current.current === id) setLoadError(errorText(e))
@@ -132,6 +134,18 @@ export function WorkstreamSheet({ id, onClose, onCloseFocus, onChange, onError }
                   <Input value={waitingOn} onChange={(e) => setWaitingOn(e.target.value)} placeholder="nobody" />
                 </label>
                 <Button type="submit" variant="outline" size="sm" disabled={busy || waitingOn === d.waiting_on}>Save</Button>
+              </form>
+              {/* An existing group can be picked from the list; a new name starts a group. */}
+              <form
+                className="flex basis-full items-end gap-2"
+                onSubmit={(e) => { e.preventDefault(); act({ action: "group", group: group.trim() }, group.trim() ? `Group: ${group.trim()}` : "Removed from its group") }}
+              >
+                <label className="flex-1 text-xs">
+                  <span className="mb-1 block text-muted-foreground">Group</span>
+                  <Input value={group} onChange={(e) => setGroup(e.target.value)} placeholder="none" maxLength={200} list="ws-groups" autoComplete="off" />
+                  <datalist id="ws-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist>
+                </label>
+                <Button type="submit" variant="outline" size="sm" disabled={busy || group.trim() === d.group}>Save</Button>
               </form>
             </section>
 

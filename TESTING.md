@@ -12,6 +12,8 @@ Notable suites:
 
 - `state-correctness.test.mjs`: closed items and superseded decisions never show as current in any surface (resume prompts, start notes, mirror block, MCP, search, summarizer input).
 - `search.test.mjs`: what `ws find` / `ws_find` match (every word in one record, phrases, whole-ID matching), how closed and superseded records are ranked and labelled, the filters, and the CLI and MCP output.
+- `groups.test.mjs`: groups match in any case and keep one spelling, `ws ls` with headings, filters and `--json`, `ws groups` and `ws group set|clear|rename`.
+- `combine.test.mjs`: `ws merge`: new IDs in order, closed and superseded records staying so in every surface, duplicates kept once, logs, drafts and queued summaries rewritten with the same ID map, the source left whole in the trash, a second run after a failure adding nothing twice (and carrying over what was closed since), an id used again after its merge, what was written to the source while the merge ran, the refusals (archived, unreadable, across a share), sessions of the merged workstream filed under the new one, and the preview-then-fingerprint gate of `ws_merge`.
 - `capture.test.mjs`: how ended sessions are linked, skipped or sent to the inbox.
 - `setup.test.mjs`: `ws setup` merges hooks without disturbing other settings, leaves compound hooks alone, reconciles MCP and the CLI link, uninstalls cleanly, and only ever calls the `claude`/`codex` on the env it's given (stub CLIs in tests).
 - `board-service.test.mjs`: the Linux board service: the systemd unit is rendered with correct escaping and 127.0.0.1 binding, and install/uninstall make the right `systemctl --user` calls (a fake runner; the CLI check runs on Linux only, with a stub `systemctl`).

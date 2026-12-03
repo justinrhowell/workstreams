@@ -4,6 +4,25 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-03
+
+Groups, a grouped `ws ls`, and merging two workstreams into one: for when the list has grown past what you can keep in your head.
+
+**Upgrading:** nothing to migrate. `ws ls` now prints group headings when any workstream shown has a group; `ws ls --flat` is the old list, and scripts should read `ws ls --json`. Restart open agent sessions so they load the new MCP tools, and rebuild the board (`ws board --rebuild`). With sync, a machine still on 0.4 keeps the new `from:` lines and `merged_from` field without reading them; only a machine that has this version files a session of a merged workstream under the one it was merged into.
+
+### Added
+- **`ws ls` lists workstreams under their groups**, groups by name and workstreams without one last. `ws ls --group <name>` lists one group, `--ungrouped` the ones not sorted yet, `ws ls parked done` the statuses named, `--flat` drops the headings, and `--json` prints one object per workstream. `ws list` is the same command. An option `ws ls` doesn't know is now an error instead of being ignored.
+- **`ws groups`** shows each group with how many workstreams it holds in each status, their open items and the last session.
+- **`ws group set <group> <id…>`, `ws group clear <id…>`, `ws group rename <old> <new>`.** A group exists once a workstream is in it; there is nothing else to create. Renaming a group onto another's name joins the two. Group names match in any case: the field was free text, so "Clients" and "clients" could both be in use; they are now one group, shown with the spelling most of its workstreams use, and `ws new --group`, `ws set <id> group=` and the commands above give a new member that spelling. `ws group rename clients Clients` settles the case for all of them.
+- **The board** has a row of group buttons above the columns (all, each group, no group) and a Group field in a workstream's panel.
+- **`ws merge <from> <into>`** folds one workstream into another. It first shows what would move and changes nothing until you answer yes (or pass `--yes`; `--dry-run` only shows; with `--json` one of the two is required). `<from>`'s open and closed items and decisions get new IDs in `<into>`, with the old ID on a `from:` line under each (with when `<from>` was created, since an id can be used again) so `ws find OLD-3` still finds it; session logs, summary drafts and queued summaries follow with their IDs rewritten. An open item both have with the same text is kept once. `<into>` keeps its title, status, folder and settings, and takes `<from>`'s group, folder or "waiting on" only where it had none. `<from>` goes to the trash as it was: `ws trash restore` brings it back. A merge that stops partway can be run again, and so can one after a restore: it adds what is missing and closes here what was closed there since.
+- **The old id says where it went.** `ws show <from>` after a merge answers "it was merged into …". A session that started in the merged workstream, or logged its notes to it, is filed under the one it was merged into, and a summary still queued for it is drafted there.
+- **MCP:** `ws_list` shows each workstream's group and takes `group` to list one; `ws_set_group` puts workstreams in a group; `ws_merge` returns a preview and a fingerprint, and merges only when called again with that fingerprint after you have seen the preview.
+
+### Changed
+- `ws log` and the session-end hook no longer recreate the folder of a workstream that was deleted or merged a moment before they wrote: the write fails with "No workstream …" (the hook then matches the session again). The empty folder this used to leave blocked `ws trash restore`.
+- A merge between the main data folder and a share, or between two shares, is refused unless you pass `--across-shares` in a terminal: it would move one side's notes to wherever the other syncs.
+
 ## 0.4.1 — 2026-12-02
 
 Fixes for changes that were recorded late, in the wrong place, or not at all. With sync, update every machine and rebuild the board (`ws board --rebuild`).

@@ -251,7 +251,9 @@ const under = (child, parent) => {
 
 // Auto-link only on WS_ID or exactly one claimant at the longest cwd prefix.
 export function matchWorkstream(list, cwd, wsId) {
-  if (wsId && list.some((w) => w.id === wsId)) return { link: wsId, candidates: [wsId] }
+  // A WS_ID naming a workstream that has since been merged into another means that one.
+  const named = wsId && (list.some((w) => w.id === wsId) ? wsId : store.mergedInto(list, wsId))
+  if (named) return { link: named, candidates: [named] }
   // A relative cwd (from a hand edit or an older `ws set`) would resolve against the
   // session's own folder and claim every session, so it never matches.
   // The home folder (or above it) is no project: a workstream set there would claim every
@@ -272,7 +274,9 @@ export function matchWorkstream(list, cwd, wsId) {
 // they all name the same workstream. Any status but archived: a session that parks a
 // workstream or marks it done as its last act is still that workstream's session.
 export function logTargetOf(list, targets = []) {
-  const ids = [...new Set(targets)].filter((id) => list.some((w) => w.id === id))
+  // Notes logged to a workstream that was merged into another since count for that one
+  // (the merge carried the notes over).
+  const ids = [...new Set(targets.map((id) => store.mergedInto(list, id) || id))].filter((id) => list.some((w) => w.id === id))
   if (ids.length !== 1) return null
   return list.find((w) => w.id === ids[0]).status === "archived" ? null : ids[0]
 }
@@ -312,16 +316,27 @@ async function recordStart(session, wsId) {
   } catch {}
 }
 
+// What the start hook recorded for this session, or null.
+async function startRecord(session) {
+  const file = session && startedFile(session)
+  if (!file) return null
+  let rec
+  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
+  return rec?.session === session ? rec : null
+}
+
+// The session's workstream was merged into another while it ran: it is that one's session
+// now, whichever folder that one keeps.
+function mergedStart(list, rec) {
+  if (!rec || list.some((x) => x.id === rec.ws)) return null
+  const into = list.find((x) => x.id === store.mergedInto(list, rec.ws))
+  return into && into.status !== "archived" ? into.id : null
+}
+
 // The recorded workstream still counts while it is the same one in the same place: it
 // exists, isn't archived, and its folder still holds the session's.
-async function startedIn(list, session, cwd) {
-  if (!session) return null
-  let rec
-  const file = startedFile(session)
-  if (!file) return null
-  try { rec = JSON.parse(await fs.readFile(file, "utf-8")) } catch { return null }
-  if (rec?.session !== session) return null
-  const w = list.find((x) => x.id === rec.ws)
+function startedIn(list, rec, cwd) {
+  const w = rec && list.find((x) => x.id === rec.ws)
   if (!w || w.status === "archived" || !w.cwd || !path.isAbsolute(w.cwd) || !under(cwd, w.cwd)) return null
   return w.id
 }
@@ -397,7 +412,13 @@ async function writeLogFile(file, data, body) {
 }
 
 export async function captureSession(args) {
-  const r = await captureSessionInner(args)
+  let r
+  try { r = await captureSessionInner(args) } catch (e) {
+    // The workstream left between matching and writing (deleted, or merged into another):
+    // match once more against what is there now.
+    if (e.code !== "ENOENT" && !/^No workstream/.test(e.message)) throw e
+    r = await captureSessionInner(args)
+  }
   if (r.ws) { try { await store.syncMirror(r.ws) } catch {} }
   // Sessions that ended without notes get a model-drafted proposal (never in-hook).
   if (r.ws && r.notes === false) await queueSummary({ ws: r.ws, session: args.session_id, tool: args.tool, transcript: args.transcript_path, log: r.file })
@@ -423,8 +444,14 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   if (transcript_path && /\/subagents\/|\/agent-[^/]*\.jsonl$/.test(transcript_path)) return { action: "skip", why: "subagent" }
   cwd = cwd || process.cwd()
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
-  // A live workstream that claims the folder decides; else the one that claimed this session when it started.
-  const byFolder = matchWorkstream(list, cwd, wsId).link || (await startedIn(list, session_id, cwd))
+  // Started for a workstream (WS_ID) that was merged into another since: it means that one.
+  if (wsId) wsId = store.mergedInto(list, wsId) || wsId
+  // A session whose own workstream was merged away follows it, ahead of the folder: with that
+  // workstream gone, a workstream whose folder contains its folder would claim the session.
+  // Otherwise a live workstream that claims the folder decides; else the one that claimed
+  // this session when it started.
+  const rec = await startRecord(session_id)
+  const byFolder = (wsId ? null : mergedStart(list, rec)) || matchWorkstream(list, cwd, wsId).link || startedIn(list, rec, cwd)
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
@@ -467,7 +494,8 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   if (link) {
     // Two sessions ending at once must not both adopt the same manual log: decide under a lock.
     const logDir = path.join(store.wsDir(link), "log")
-    await fs.mkdir(logDir, { recursive: true })
+    // One level only, so a workstream that just left isn't brought back as an empty folder.
+    try { await fs.mkdir(logDir) } catch (e) { if (e.code !== "EEXIST") throw e }
     return store.withLock(path.join(logDir, ".capture"), () => linkSession(link, meta, session_id, t))
   }
 

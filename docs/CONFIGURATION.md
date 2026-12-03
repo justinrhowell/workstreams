@@ -121,7 +121,7 @@ status: active            # active | waiting | parked | done (archive with `ws a
 waiting_on: "client: copy for the pricing page"
 cwd: ~/code/acme-site     # sessions under this folder are linked to this workstream
 tool: claude              # default for `ws go`: claude | codex | gemini
-group: clients            # optional, for grouping on the board
+group: clients            # optional: its heading in `ws ls` and its filter on the board (`ws group set`)
 prefix: AS                # item IDs: AS-1, AS-2, decisions AS-D1
 procedure: site-qa        # optional: procedures/site-qa.md
 vars: { env: staging }    # values for {{vars}} in the procedure and input

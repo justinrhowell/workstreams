@@ -7,7 +7,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "ws-board-"))
 process.env.WS_ROOT = root
 
 type Server = typeof import("@/lib/ws/server")
-type Store = { createWorkstream: (id: string, f: object) => Promise<unknown>; getWorkstream: (id: string) => Promise<{ status: string; waiting_on: string }> }
+type Store = { createWorkstream: (id: string, f: object) => Promise<unknown>; getWorkstream: (id: string) => Promise<{ status: string; waiting_on: string; group: string }> }
 let server: Server
 let store: Store
 
@@ -44,6 +44,22 @@ describe("workstreamAction input checks", () => {
     await expect(server.workstreamAction("site", { action: "add" })).rejects.toThrow(/required/)
     await expect(server.workstreamAction("site", { action: "add", text: "x".repeat(5000) })).rejects.toThrow(/too long/)
     await expect(server.workstreamAction("site", { action: "status" })).rejects.toThrow(/nothing to change/)
+  })
+
+  it("sets, checks and clears the group, and the board lists each group once", async () => {
+    await store.createWorkstream("shop", { title: "Shop", cwd: root, group: "clients" })
+    await server.workstreamAction("site", { action: "group", group: "Clients" })
+    expect((await store.getWorkstream("site")).group).toBe("clients") // the spelling the group already has
+    const board = await server.boardData()
+    expect(board.groups).toEqual(["clients"])
+    expect(board.workstreams.map((w) => w.group)).toEqual(["clients", "clients"])
+    await expect(server.workstreamAction("site", { action: "group", group: { a: 1 } })).rejects.toThrow(/must be text/)
+    await expect(server.workstreamAction("site", { action: "group", group: "x".repeat(41) })).rejects.toThrow(/too long/)
+    await expect(server.workstreamAction("site", { action: "group", group: "-x" })).rejects.toThrow(/can't start with/)
+    await server.workstreamAction("site", { action: "group", group: "" })
+    expect((await store.getWorkstream("site")).group).toBe("")
+    await server.workstreamAction("shop", { action: "group", group: null })
+    expect((await server.boardData()).groups).toEqual([])
   })
 
   it("still adds and closes items", async () => {

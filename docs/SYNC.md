@@ -34,6 +34,16 @@ set it up, and it needs nothing but git and an SSH-reachable (or local) git remo
 - **Two machines changed the same field** of `WORKSTREAM.md` (status, title): the local value is
   kept. A workstream deleted on one machine and edited on another stops that repo's sync until you
   restore or delete it on both.
+- **`ws merge` and sync.** To the other machines a merge is a change to one workstream and the
+  removal of the other, so the same rule applies: run `ws sync` before merging, so everything
+  recorded for the workstream being folded in is on the machine that merges it. A merge between
+  the main data folder and a share (or between two shares) is refused unless you pass
+  `--across-shares`, since it would move one side's notes to wherever the other syncs.
+  Two machines that each merge a different workstream into the same one before syncing both
+  keep their items, decisions and logs (two logs that land under one file name with different
+  text stop the sync like any other log conflict), but `merged_from` is one field, so one machine's entry
+  wins: the other old id stops saying where it went, so a session still running in it goes to
+  the inbox and a summary still queued for it is dropped.
 
 ## Set up
 

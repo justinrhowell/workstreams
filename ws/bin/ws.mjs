@@ -19,6 +19,7 @@ import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
 import * as groups from "../lib/groups.mjs"
+import { mergeWorkstream, describeMerge } from "../lib/combine.mjs"
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
@@ -42,6 +43,9 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws go <id> [--claude|--codex|--gemini] [--resume]
                                    edit the prompt (fill the input slot), then launch in cwd
   ws new <id> --title T --cwd DIR [--group G] [--prefix P] [--tool claude|codex|gemini]
+  ws merge <from> <into> [--dry-run] [--yes] [--across-shares] [--json]
+                                   fold one workstream into another: items, decisions, session logs and drafts move
+                                   (new IDs, old ones still found by ws find); <from> goes to the trash, restorable
   ws archive <id> | ws unarchive <id>   hide a finished workstream (kept; unarchive restores its status)
   ws delete <id> [--yes]           move it to the trash (restorable)
   ws trash [restore <name> | empty [<name>] --yes]
@@ -91,7 +95,7 @@ const { values: opt, positionals: args } = parseArgs({
     closed: { type: "string" }, added: { type: "string" }, ws: { type: "string" }, kind: { type: "string" }, current: { type: "boolean" }, limit: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
-    ungrouped: { type: "boolean" }, flat: { type: "boolean" },
+    ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
   },
 })
 
@@ -338,7 +342,7 @@ async function cmdNew(id) {
 
 // Keys whose values are lists or maps, or that ws manages: a key=value string would
 // break the workstream, so they are edited in WORKSTREAM.md by hand.
-const SET_REFUSED = ["id", "sources", "vars", "archived_from", "archived_at", "created"]
+const SET_REFUSED = ["id", "sources", "vars", "archived_from", "archived_at", "created", "merged_from"]
 
 async function cmdSet(id, pairs) {
   const patch = {}
@@ -530,6 +534,27 @@ async function cmdArchive(id, un) {
   if (un) { const r = await store.unarchiveWorkstream(need(id, "<id>")); return console.log(`Unarchived ${id} (status: ${r.to})`) }
   const r = await store.archiveWorkstream(need(id, "<id>"))
   console.log(`Archived ${id} (was ${r.from}). Hidden from the board, picker and session matching; \`ws unarchive ${id}\` brings it back.`)
+}
+
+// Shows what would move first; nothing changes until it is confirmed (--yes, or "y" at the prompt).
+async function cmdMerge(fromId, intoId) {
+  need(fromId, "<from>"); need(intoId, "<into>")
+  const opts = { acrossShares: !!opt["across-shares"] }
+  const preview = await mergeWorkstream(fromId, intoId, { ...opts, dryRun: true })
+  if (opt["dry-run"]) return console.log(opt.json ? JSON.stringify(preview, null, 2) : describeMerge(preview).join("\n"))
+  if (!opt.json) console.log(describeMerge(preview).join("\n"))
+  if (!opt.yes) {
+    if (!process.stdin.isTTY) die(`\nNothing was changed. To merge: ws merge ${fromId} ${intoId} --yes`)
+    const a = await ask(`\nMerge ${fromId} into ${intoId}? [y/N] `)
+    if (!/^y/i.test(a)) die("Not merged.")
+  }
+  // Stops if anything in the preview changed between showing it and applying it.
+  const r = await mergeWorkstream(fromId, intoId, { ...opts, expect: preview.fingerprint })
+  if (opt.json) return console.log(JSON.stringify(r, null, 2))
+  // What the preview couldn't know: writes that reached <from> while the merge ran.
+  const extra = describeMerge(r).filter((l) => /^  (meanwhile|! The last check)/.test(l))
+  if (extra.length) console.log(`\n${extra.join("\n")}`)
+  console.log(`\nMerged. ${r.from.id} is in the trash as it was (ws trash restore ${r.trash}). Now: ws show ${r.into.id}`)
 }
 
 async function cmdDelete(id) {
@@ -905,6 +930,7 @@ const ONLY = {
   list: ["all", "group", "ungrouped", "flat", "json", "help"],
   groups: ["all", "json", "help"],
   group: ["all", "json", "help"],
+  merge: ["yes", "dry-run", "across-shares", "json", "help"],
 }
 
 async function cmdSync() {
@@ -1022,6 +1048,7 @@ try {
   else if (cmd === "review") await cmdReview(rest[0], rest[1])
   else if (cmd === "summarize") await cmdSummarize(rest[0])
   else if (cmd === "eval") await cmdEval()
+  else if (cmd === "merge") await cmdMerge(rest[0], rest[1])
   else if (cmd === "archive") await cmdArchive(rest[0], false)
   else if (cmd === "unarchive") await cmdArchive(rest[0], true)
   else if (cmd === "delete") await cmdDelete(rest[0])

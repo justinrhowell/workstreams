@@ -616,8 +616,13 @@ export async function processJob(job, cfg) {
   let ws
   try { ws = await store.getWorkstream(job.ws) } catch (e) {
     // Only a missing workstream drops the job; unreadable files are errors to retry.
-    if (/^No workstream/.test(e.message)) return { skipped: "workstream no longer exists" }
-    throw e
+    if (!/^No workstream/.test(e.message)) throw e
+    // Merged into another workstream (on another machine, whose merge arrived by sync; the
+    // queue is each machine's own): the summary is drafted for that one.
+    const into = store.mergedInto(await store.listWorkstreams({ logs: false }), job.ws)
+    if (!into) return { skipped: "workstream no longer exists" }
+    ws = await store.getWorkstream(into)
+    job = { ...job, ws: into, log: movedLog(ws, job) }
   }
   const openItems = (await store.readOpen(job.ws)).items.filter((i) => !i.done)
   const decided = (await store.readDecisions(job.ws)).decisions.filter((d) => d.active)
@@ -644,6 +649,15 @@ export async function processJob(job, cfg) {
   const published = job.file ? await store.withLock(job.file, publish) : await publish()
   if (!published) return { skipped: "job was re-queued; the newer run will draft it" }
   return { file, proposal }
+}
+
+// The session's log in the workstream its own was merged into: the copy keeps the file name
+// unless that name was taken there, so the session decides.
+function movedLog(ws, job) {
+  const name = job.log ? String(job.log).split(/[\\/]/).pop() : null
+  const mine = ws.logs.filter((l) => l.session === job.session)
+  const log = mine.find((l) => path.basename(l.file) === name) || mine.at(-1)
+  return log ? log.file : undefined
 }
 
 // The drain lock is refreshed before every job; it's stale only after a full model

@@ -55,7 +55,7 @@ Each item records the day it was added, so the list shows how long it has waited
 
 Closed items and superseded decisions are listed after current ones and labelled as such. Agents get the same search as the `ws_find` MCP tool, so they can check whether something is already tracked or decided.
 
-When the list gets long, put workstreams in groups:
+When the list gets long, put workstreams in groups, and fold the ones that turned out to be the same work into one:
 
 ```bash
 ws ls                       # active and waiting workstreams, under their groups
@@ -63,7 +63,11 @@ ws ls --all                 # parked, done and archived ones too; `ws ls parked`
 ws groups                   # each group: how many workstreams, in which status, how many open items
 ws group set clients site shop     # put two workstreams in the group "clients" (this creates it)
 ws ls --ungrouped           # what hasn't been sorted yet
+ws merge shop-old shop      # preview: what would move from shop-old into shop
+ws merge shop-old shop --yes
 ```
+
+A merge moves the open and closed items, decisions, session logs and summary drafts of the first workstream into the second under new IDs (`ws find` still finds them by the old ones) and puts the first in the trash as it was (`ws trash restore` brings it back). Two open items with the same text are kept once.
 
 ## The board (optional)
 
@@ -80,9 +84,9 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 
 | Part | Where | What it does |
 |---|---|---|
-| CLI | `ws/bin/ws.mjs` | `setup`, `new`, `ls`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `groups`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
+| CLI | `ws/bin/ws.mjs` | `setup`, `new`, `ls`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `groups`, `merge`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
-| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_inbox`, `ws_review`, `ws_review_act` |
+| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act` |
 | `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it |
 | Board | Next.js app in this folder | Local web view (above) |

@@ -105,7 +105,7 @@ The summarizer runs as a detached process started by the hooks, so its API key v
 | File | What it does |
 |---|---|
 | `ignore.txt` | One folder per line. Sessions there that no workstream claims are dropped instead of going to the inbox. `ws inbox ignore <n> --cwd` adds to it |
-| `procedures/<name>.md` | Reusable instructions for a kind of work, with `{{vars}}`. Name one in a workstream's `procedure:` |
+| `procedures/<name>.md` | Reusable instructions for a kind of work, with `{{vars}}`. They belong to no workstream: name one in a workstream's `procedure:`, or run it on its own with `ws go --procedure <name> var=value` (below). `ws procedures` lists them |
 | `eval/cases/*.json`, `eval/floors.json` | Your summarizer eval cases and pass floors (format at the top of `ws/lib/eval.mjs`) |
 | `hook-errors.log` | Hooks never fail a session. If one hits an error, it lands here. So does a transcript that was there but couldn't be read to the end |
 
@@ -135,6 +135,30 @@ sources:                  # read-first docs for the resume prompt
 ```
 
 `ws doctor <id>` checks that every path and section resolves. `ws prompt` refuses to build a prompt from a broken pointer rather than silently drop it.
+
+## Procedures
+
+A procedure is a Markdown file of instructions for a kind of work, in `procedures/<name>.md` in the data folder; its name is the file's name, letter for letter. `{{name}}` in its text marks a value to fill in (any `{{word}}` counts, so text that needs literal double braces can't go in a procedure). An optional `description:` in its front matter is shown in the list.
+
+```markdown
+---
+description: Check a site before it goes out.
+---
+Open {{url}} on {{env}} and check every page: links, forms, the mobile layout.
+Report what fails with the page and what you saw; fix nothing yet.
+```
+
+```bash
+ws procedures                 # each one: description, the values it needs, the workstreams that name it
+ws procedures site-qa         # print one
+ws go --procedure site-qa url=example.com env=staging     # edit it, then start a session with it, here
+ws prompt --procedure site-qa url=example.com env=staging # print it (and copy it) instead
+```
+
+A procedure belongs to no workstream, and there are two ways to use one:
+
+- **In a workstream:** `procedure: site-qa` in its `WORKSTREAM.md` puts the text in that workstream's resume prompt, with the workstream's `vars`.
+- **On its own:** `ws go --procedure <name>` starts a session in the current folder with the procedure as its first message; the prompt holds nothing of any workstream (no open items, no last session). Every value the text asks for is given as `var=value`, including `title`, which only a workstream fills in by itself; one that is missing stops it before the editor opens. A value is put in as typed, once. ws ties the session to no workstream, so the folder decides, as for any session started there: in a folder a workstream claims, the session starts with that workstream's open items (the start hook's note) and is filed under it; anywhere else it is filed like any other session started there, which usually means the inbox. `ws go` says which before it starts the tool.
 
 ## Uninstalling
 

@@ -4,6 +4,8 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-03
+
 Groups, a grouped `ws ls`, and merging two workstreams into one: for when the list has grown past what you can keep in your head.
 
 **Upgrading:** nothing to migrate. `ws ls` now prints group headings when any workstream shown has a group; `ws ls --flat` is the old list, and scripts should read `ws ls --json`. Restart open agent sessions so they load the new MCP tools, and rebuild the board (`ws board --rebuild`). With sync, a machine still on 0.4 keeps the new `from:` lines and `merged_from` field without reading them; only a machine that has this version files a session of a merged workstream under the one it was merged into.

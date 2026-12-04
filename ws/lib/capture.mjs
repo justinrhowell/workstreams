@@ -506,8 +506,9 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   const logged = logTargetOf(list, t.logTargets)
   const shareName = (id) => store.shareOf(id)?.name || null
   // (A resting workstream that holds the folder counts as the folder's side here, though it
-  // takes no session itself: a note must not carry its sessions into another share either.)
-  const anchor = byFolder || match.held[0] || null
+  // takes no session itself: a note must not carry its sessions into another share either.
+  // So do workstreams tied on one folder: none of them takes the session, but it is theirs.)
+  const anchor = byFolder || match.held[0] || match.candidates[0] || null
   let link = match.named ? byFolder : logged && (!anchor || shareName(logged) === shareName(anchor)) ? logged : byFolder
   // How it was filed goes in the log (`filed_by`), so `ws refile --relink` can tell a session
   // its folder filed from one a person or WS_ID put there.

@@ -467,6 +467,7 @@ server.registerTool(
       return text([
         `Refiled session ${tagOf(p)}: ${r.from} → ${r.to}.`,
         r.action === "inbox" ? "It is back in the inbox." : r.action === "adopted" ? "Its own note there is now its entry." : `Its log moved over${r.queued ? "; a summary is queued against that workstream" : ""}.`,
+        r.queueError ? `A new summary could not be queued (${r.queueError}); the user can queue one in a terminal: ws summarize ${r.to} --session ${tagOf(p)}` : "",
         r.draft ? `The draft against ${id}'s items was dropped; nothing in it was applied.${r.draft.add.length ? ` Follow-ups it proposed: ${r.draft.add.join(" | ")}` : ""}` : "",
         r.listed.length ? `Its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws_item_move moves one).` : "",
       ].filter(Boolean).join("\n"))

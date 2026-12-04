@@ -124,7 +124,7 @@ test("a refile whose new summary can't be queued still moves the session and say
   after(() => fs.chmod(sum.QUEUE_DIR, 0o755))
   const out = ws(["refile", store.sessionTag("s-queue-0001"), "books", "--from", "portal"], { WS_LLM_URL: "http://127.0.0.1:9/v1" })
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /Refiled \S+ "s-queue-0001": portal → books\n  its log moves over[^\n]*\n  a new summary could not be queued \([^\n]+\): ws summarize --drain after fixing it/)
+  assert.match(out.stdout, /Refiled \S+ "s-queue-0001": portal → books\n  its log moves over[^\n]*\n  a new summary could not be queued \([^\n]+\): ws summarize books --session \S+ queues one/)
   assert.doesNotMatch(out.stdout, /a summary is queued/)
   assert.ok((await sessionsOf("books")).includes("s-queue-0001"))
 })

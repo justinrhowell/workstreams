@@ -117,6 +117,12 @@ test("a note never moves a session from one sync share to another; inside one sh
   assert.equal(held.action, "inbox")
   assert.equal(held.suggestions[0], "solo-old")
   assert.equal((await run("s-share-0007", dir("solo", "old"), "solo-two")).ws, "solo-two") // inside the main folder it does
+  // Two workstreams of a share tied on one folder: neither takes the session, and a note
+  // doesn't carry it out of their share either.
+  await mk("team-api-two", api)
+  const tied = await run("s-share-0009", api, "solo")
+  assert.equal(tied.action, "inbox")
+  assert.equal((await run("s-share-0010", api, "team-docs")).ws, "team-docs") // inside the share it does
   // A resting workstream in a share holds nothing: its sessions would leave the share for the
   // inbox, so the live workstream above keeps them, as before 0.7.
   await mk("team-docs-old", dir("team-docs", "old"), { status: "parked" })

@@ -33,7 +33,7 @@ ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
 ```
 
-Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session that logs its notes to one workstream is filed under that one, whichever folder it started in (a folder several projects share, your home folder, another project's folder). The rest go to `ws inbox`.
+Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session that logs its notes to one workstream is filed under that one, whichever folder it started in (a folder several projects share, your home folder, another project's folder). Three things come before its notes: a workstream it was started for with `ws go`, a filing you made by hand, and a sync share's edge, which a note never crosses. The rest go to `ws inbox`.
 
 To find something later, `ws find` searches every workstream's items, decisions and session logs, plus the inbox:
 

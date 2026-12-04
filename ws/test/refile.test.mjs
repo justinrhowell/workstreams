@@ -344,6 +344,12 @@ test("an off-topic draft in review: labelled, with where the session may belong,
   assert.equal(list.status, 0, list.stderr)
   const n = list.stdout.split("\n").find((l) => l.includes(tag)).trim().split(".")[0]
   assert.match(list.stdout, new RegExp(`off-topic: this session doesn't look like portal's work\\. Perhaps: books\\.  → ws review move ${n} <id\\|inbox>`))
+  // --dry-run shows it and moves nothing.
+  const dry = ws("review", "move", n, "books", "--dry-run")
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.match(dry.stdout, /would refile s-review-0001 "s-review-0001": portal → books/)
+  await fs.access(file)
+  assert.ok((await sessionsOf("portal")).includes("s-review-0001"))
   const moved = ws("review", "move", n, "books")
   assert.equal(moved.status, 0, moved.stderr)
   assert.match(moved.stdout, /Refiled s-review-0001 "s-review-0001": portal → books/)

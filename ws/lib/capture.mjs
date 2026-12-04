@@ -524,6 +524,9 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
     else backFrom = (await listInbox()).find((r) => r.session === session_id && r.refiled_from)?.refiled_from || null
     if (backFrom) link = null
   }
+  // Filed by its folder when it ended before, and since then it logged to this workstream:
+  // the folder's entry was a guess, and the session must not sit in both.
+  if (link && filedBy === "note") await withdrawFolderFiling(session_id, link).catch(() => {})
   // The ignore list only silences sessions that no workstream claims.
   if (!link) for (const ig of await ignoredCwds()) if (under(cwd, ig)) return { action: "skip", why: `ignored cwd ${ig}` }
   // Shell commands usually write relative paths: resolve them against the session's folder.
@@ -738,6 +741,31 @@ const LOG_META = ["session", "tool", "cwd", "title", "started", "ended", "user_t
 // `filed_by` values that mean a person chose the workstream (the others: ws_id, note, folder).
 const HAND_FILED = ["assigned", "refiled"]
 
+// A session that ended without notes was filed by its folder; resumed, it logged to one other
+// workstream and is now that one's. The folder's entry goes, with the summary queued for it,
+// when the entry is only the hook's placeholder and no draft was written from it yet. With
+// a draft (or anything a person or model added) it stays for the person: `ws review move`
+// and `ws refile --relink` move it and show what the draft proposed.
+async function withdrawFolderFiling(session, to) {
+  const tag = store.sessionTag(session)
+  const mine = (logs) => logs.filter((l) => l.session === session)
+  const guess = (logs) => logs.length > 0 && logs.every((l) => l.filed_by === "folder" && l.source === "hook" && isPlaceholder(l.summary) && !(l.closed || []).length && !(l.added || []).length)
+  for (const w of await store.listWorkstreams()) {
+    if (w.id === to || w.status === "archived" || !guess(mine(w.logs))) continue
+    const draftFile = path.join(store.proposalsDir(w.id), `${tag}.md`)
+    const there = (f) => fs.access(f).then(() => true, () => false)
+    await store.withLock(path.join(w.dir, "log", ".capture"), async () => {
+      const now = mine(await store.listLogs(w.id))
+      if (!guess(now) || (await there(draftFile)) || (await there(`${draftFile}.accepting`))) return
+      for (const qfile of [path.join(summarize.QUEUE_DIR, `${tag}.json`), path.join(summarize.QUEUE_DIR, "failed", `${tag}.json`)]) {
+        try { if (JSON.parse(await fs.readFile(qfile, "utf-8")).ws === w.id) await fs.rm(qfile, { force: true }) } catch {}
+      }
+      for (const l of now) { await fs.rm(l.file, { force: true }); store.touched(l.file) }
+    })
+    try { await store.syncMirror(w.id) } catch {}
+  }
+}
+
 // Sessions filed under a workstream that match what the person typed: the id, its start
 // (6 characters or more), or the short tag `ws review` and log file names use.
 export async function findFiled(session, { from } = {}) {
@@ -823,6 +851,8 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
     return { ...out, action: toInbox ? "inbox" : note ? "adopted" : "moved", file: note, draft: await readDraft(), queued: !toInbox && !note && f.placeholder && !!f.meta.transcript }
   }
 
+  // What would refuse the move is checked before anything is taken away (and again under the locks).
+  await sameDraft()
   // A summary queued for it against <from> must not be drafted there: taken out first, so no
   // new draft appears behind the one dropped below. One queue file per session.
   for (const qfile of [path.join(summarize.QUEUE_DIR, `${tag}.json`), path.join(summarize.QUEUE_DIR, "failed", `${tag}.json`)]) {

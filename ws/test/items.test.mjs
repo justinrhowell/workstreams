@@ -140,6 +140,14 @@ test("ws item move: a new ID in the target, the old one still finds it, and a cl
   assert.match(formatResult(found.find((x) => x.ws === "shop" && x.id === "S-1")), /^\[item moved to blog as B-2 \d{4}-\d{2}-\d{2}\] shop · S-1 Write the launch post/)
   // Twice is refused, and says where it went.
   await assert.rejects(moveItem("shop", "S-1", "blog"), (e) => e.conflict === true && /S-1 was already moved to blog, as B-2/.test(e.message))
+  // An item that was already closed keeps its closing note when it moves; find still says where it went.
+  const done = await store.addItem("shop", "Archive the old banners")
+  await store.closeItem("shop", done.id)
+  const closedAs = (await item("shop", done.id)).closed
+  const went = await moveItem("shop", done.id, "blog")
+  assert.equal((await item("shop", done.id)).closed, closedAs)
+  assert.doesNotMatch(closedAs, /moved to/)
+  assert.match(formatResult((await search(done.id)).results.find((x) => x.kind === "item" && x.ws === "shop" && x.id === done.id)), new RegExp(`^\\[item moved to blog as ${went.to.id}`))
   await assert.rejects(moveItem("shop", "S-9", "blog"), /S-9 not found in shop/)
   await assert.rejects(moveItem("shop", "S-2", "shop"), /already in shop/)
 

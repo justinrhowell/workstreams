@@ -459,7 +459,10 @@ export async function archiveWorkstream(id) {
   const ws = await getWorkstream(id)
   if (ws.status === "archived") throw new Error(`${id} is already archived`)
   await updateWorkstream(id, { status: "archived", archived_from: ws.status, archived_at: new Date().toISOString() })
-  return { from: ws.status, ...(await openLeft(id)) }
+  // The archive is saved at this point: an items file that can't be read must not turn it into a failure.
+  let left = { status: "archived", open: [] }
+  try { left = await openLeft(id) } catch {}
+  return { from: ws.status, ...left }
 }
 
 export async function unarchiveWorkstream(id) {

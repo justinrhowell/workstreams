@@ -893,7 +893,8 @@ async function cmdReview(sub, n, to) {
     const p = pick(); await summarize.rejectProposal(p, { fingerprint: summarize.proposalFingerprint(p) }); console.log(`Rejected proposal for ${p.ws}.`)
   } else if (sub === "move") {
     const p = pick()
-    console.log(describeRefile(await capture.refileSession(p.session, need(to, "<id|inbox>"), { from: p.ws, acrossShares: !!opt["across-shares"] }), false))
+    const dry = !!opt["dry-run"]
+    console.log(describeRefile(await capture.refileSession(p.session, need(to, "<id|inbox>"), { from: p.ws, dryRun: dry, acrossShares: !!opt["across-shares"] }), dry))
   } else die(`unknown: ws review ${sub}`)
 }
 

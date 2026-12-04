@@ -129,6 +129,37 @@ test("a note never moves a session from one sync share to another; inside one sh
   assert.equal((await end("s-share-0008", await transcript("s-share-0008", [edit(dir("team-docs", "old"))]), dir("team-docs", "old"))).ws, "team-docs")
 })
 
+test("ended without notes and filed by its folder, then resumed and logged elsewhere: it is in one workstream, not two", async () => {
+  const hall = dir("hall"), shed = dir("shed")
+  await mk("hall", hall)
+  await mk("shed", shed)
+  const sessionsOf = async (id) => (await store.getWorkstream(id)).logs.filter((l) => l.session).map((l) => l.session)
+  // First end: no notes, so the folder files it.
+  const first = await end("s-resume-0001", await transcript("s-resume-0001", [edit(hall)]), hall)
+  assert.equal(first.ws, "hall")
+  assert.equal((await store.getWorkstream("hall")).logs.find((l) => l.session === "s-resume-0001").filed_by, "folder")
+  // Resumed, it logs to shed and ends again: shed's session now, and hall's placeholder is gone.
+  await pause()
+  await store.appendLog("shed", { summary: "Hung the tool rack.", via: "agent" })
+  const second = await end("s-resume-0001", await transcript("s-resume-0001", [edit(hall), mcpLog("shed", "Hung the tool rack.")]), hall)
+  assert.equal(second.ws, "shed")
+  assert.deepEqual(await sessionsOf("hall"), [])
+  assert.deepEqual(await sessionsOf("shed"), ["s-resume-0001"])
+
+  // With a draft already written from the folder's entry, that entry stays for the person
+  // (ws review move, ws refile --relink): a draft is not dropped where nobody sees it.
+  await end("s-resume-0002", await transcript("s-resume-0002", [edit(hall)]), hall)
+  const draft = path.join(store.proposalsDir("hall"), `${store.sessionTag("s-resume-0002")}.md`)
+  await fs.mkdir(path.dirname(draft), { recursive: true })
+  await fs.writeFile(draft, "---\nws: hall\nsession: s-resume-0002\n---\n\nA draft.\n")
+  await pause()
+  await store.appendLog("shed", { summary: "Oiled the hinges.", via: "agent" })
+  assert.equal((await end("s-resume-0002", await transcript("s-resume-0002", [edit(hall), mcpLog("shed", "Oiled the hinges.")]), hall)).ws, "shed")
+  assert.deepEqual(await sessionsOf("hall"), ["s-resume-0002"])
+  await fs.access(draft)
+  await fs.rm(draft)
+})
+
 test("a folder that contains other workstreams' folders is pointed out when it is set, and by doctor", async () => {
   await mk("acme", dir("clients", "acme"))
   await mk("bolt", dir("clients", "bolt"))

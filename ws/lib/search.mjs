@@ -71,7 +71,7 @@ async function records({ ws, kinds }) {
     }
     if (want("item")) {
       for (const i of (await store.readOpen(w.id)).items) {
-        out.push({ ...base, kind: "item", id: i.id, state: i.done ? "closed" : "open", waiting: i.waiting, closed: i.closed,
+        out.push({ ...base, kind: "item", id: i.id, state: i.done ? "closed" : "open", waiting: i.waiting, closed: i.closed, moved: (i.extra || []).map((e) => /^moved: (.+)$/.exec(e)?.[1]).find(Boolean),
           main: join(i.id, i.text), body: join(i.id, i.text, i.waiting, i.closed, i.extra), date: i.closed ? String(i.closed).slice(0, 10) : null })
       }
     }
@@ -140,7 +140,9 @@ export async function search(query, { ws, kinds, current = false, limit = 50 } =
 // leads, so a closed item or superseded decision can't be read as current.
 export function formatResult(r) {
   const day = r.date ? String(r.date).slice(0, 10) : ""
-  const moved = r.kind === "item" && /^\d{4}-\d{2}-\d{2}, moved to (\S+) as (\S+)$/.exec(String(r.closed || ""))
+  // Where `ws item move` took it: the item's `moved:` line. (An item that was already closed
+  // when it moved keeps its own closing note, so that note can't be what says where.)
+  const moved = r.kind === "item" && (/^(\S+) (\S+)$/.exec(String(r.moved || "")) || /^\d{4}-\d{2}-\d{2}, moved to (\S+) as (\S+)$/.exec(String(r.closed || "")))
   const tag = {
     workstream: `[workstream, ${r.state}]`,
     // An item that `ws item move` took elsewhere says where, so the old ID leads to the new one.

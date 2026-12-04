@@ -11,7 +11,7 @@ export function queryTerms(q: string) {
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
   if (!terms.length || !text) return <>{text}</>
   const re = new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi")
-  return <>{text.split(re).map((part, i) => (i % 2 ? <mark key={i} className="rounded-sm bg-yellow-200 px-0.5 text-inherit dark:bg-yellow-700/60">{part}</mark> : part))}</>
+  return <>{text.split(re).map((part, i) => (i % 2 ? <mark key={i} className="rounded-sm bg-yellow-200 px-0.5 text-foreground dark:bg-yellow-700/60">{part}</mark> : part))}</>
 }
 
 // The state goes first and in words, so history never reads as current.
@@ -33,7 +33,7 @@ export function SearchResults({ result, query, onOpen, onInbox }: {
 }) {
   const terms = queryTerms(query)
   return (
-    <section aria-labelledby="search-heading" className="mb-6">
+    <section aria-labelledby="search-heading" className="mb-6 max-w-5xl">
       <h2 id="search-heading" className="mb-2 text-sm font-medium">
         {result.total ? `${result.total} ${result.total === 1 ? "match" : "matches"}` : "No matches"}
         {result.total > result.results.length && <span className="ml-2 text-xs font-normal text-muted-foreground">showing the first {result.results.length}; add words to narrow</span>}

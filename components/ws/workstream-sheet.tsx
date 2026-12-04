@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -26,6 +26,8 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
   // null: the workstream's own tool (what plain `ws go <id>` launches).
   const [picked, setTool] = useState<"claude" | "codex" | "gemini" | null>(null)
   const [busy, setBusy] = useState(false)
+  // A long history starts short; the latest sessions are what a resume needs.
+  const [allSessions, setAllSessions] = useState(false)
   // A failed detail read (e.g. the workstream was deleted from the CLI) is shown in the panel
   // with Retry, instead of a toast and a "Loading…" that never ends.
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -48,7 +50,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
 
   // New workstream: clear the old detail and error, then fetch (after mount, outside the effect body).
   useEffect(() => {
-    const t = setTimeout(() => { setD(null); setLoadError(null); setTool(null); load() }, 0)
+    const t = setTimeout(() => { setD(null); setLoadError(null); setTool(null); setAllSessions(false); load() }, 0)
     return () => clearTimeout(t)
   }, [load])
 
@@ -117,13 +119,36 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
               </SheetDescription>
             </SheetHeader>
 
+            {/* What the panel is opened for most: the prompt that picks this work back up. */}
+            <section aria-label="Resume prompt">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={!!prompt?.error} onClick={() => copy(prompt?.text || "", "Prompt")}>Copy resume prompt</Button>
+                <Button size="sm" variant="outline" onClick={() => copy(goCommand, "Command")}>
+                  Copy <code className="ml-1">{goCommand}</code>
+                </Button>
+                <div role="group" aria-label="Tool the prompt is written for" className="ml-auto flex gap-1">
+                  {(["claude", "codex", "gemini"] as const).map((t) => (
+                    <Button key={t} size="sm" variant={tool === t ? "secondary" : "ghost"} className="h-7 px-2 text-xs font-normal" aria-pressed={tool === t} aria-label={`Resume prompt for ${t}`} onClick={() => setTool(t)}>{t}</Button>
+                  ))}
+                </div>
+              </div>
+              {prompt?.error ? (
+                <p className="mt-2 rounded-md border border-red-300 p-2 text-sm text-red-700 dark:text-red-400">{prompt.error}</p>
+              ) : (
+                <details className="mt-2 text-xs">
+                  <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Show the prompt</summary>
+                  <pre className="mt-2 max-h-72 overflow-auto overscroll-contain whitespace-pre-wrap rounded-md border bg-muted/40 p-3">{prompt?.text}</pre>
+                </details>
+              )}
+            </section>
+
             <section className="flex flex-wrap items-end gap-2">
               <label className="text-xs">
                 <span className="mb-1 block text-muted-foreground">Status</span>
                 <Select value={d.status} onValueChange={(v) => act({ action: "status", status: v }, `Status: ${v}`)} disabled={busy}>
                   <SelectTrigger className="w-32" aria-label="Status"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {[...["active", "waiting", "parked", "done"], ...(d.status === "archived" ? ["archived"] : [])].map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                    {[...["active", "waiting", "parked", "done"], ...(d.status === "archived" ? ["archived"] : [])].map((s) => <SelectItem key={s} value={s}>{s[0].toUpperCase() + s.slice(1)}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </label>
@@ -188,7 +213,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
               >
                 <Input value={newItem} onChange={(e) => setNewItem(e.target.value)} placeholder="New open item" aria-label="New open item" />
                 <Input className="w-36" value={newWaiting} onChange={(e) => setNewWaiting(e.target.value)} placeholder="waiting on" aria-label="Waiting on" />
-                <Button type="submit" size="sm" disabled={busy || !newItem.trim()}>Add</Button>
+                <Button type="submit" size="sm" variant="outline" disabled={busy || !newItem.trim()}>Add</Button>
               </form>
             </section>
 
@@ -210,30 +235,6 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
               </section>
             )}
 
-            <section>
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <h3 className="text-sm font-medium">Resume prompt</h3>
-                <div className="flex gap-1">
-                  {(["claude", "codex", "gemini"] as const).map((t) => (
-                    <Button key={t} size="sm" variant={tool === t ? "secondary" : "ghost"} aria-pressed={tool === t} aria-label={`Resume prompt for ${t}`} onClick={() => setTool(t)}>{t}</Button>
-                  ))}
-                </div>
-              </div>
-              {prompt?.error ? (
-                <p className="rounded-md border border-red-300 p-2 text-sm text-red-700 dark:text-red-400">{prompt.error}</p>
-              ) : (
-                <>
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs">{prompt?.text}</pre>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" onClick={() => copy(prompt?.text || "", "Prompt")}>Copy prompt</Button>
-                    <Button size="sm" variant="outline" onClick={() => copy(goCommand, "Command")}>
-                      Copy <code className="ml-1">{goCommand}</code>
-                    </Button>
-                  </div>
-                </>
-              )}
-            </section>
-
             {d.sources.length > 0 && (
               <section>
                 <h3 className="mb-2 text-sm font-medium">Sources</h3>
@@ -252,7 +253,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
             <section>
               <h3 className="mb-2 text-sm font-medium">Sessions <span className="text-muted-foreground">{d.logs.length}</span></h3>
               <ol className="space-y-3">
-                {d.logs.map((l, n) => (
+                {(allSessions ? d.logs : d.logs.slice(0, 5)).map((l, n) => (
                   <li key={(l.session || "") + n} className="text-sm">
                     <div className="text-xs text-muted-foreground">
                       {l.day} · {l.tool || "?"}{l.title ? ` · ${l.title}` : ""}
@@ -266,7 +267,21 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
                   </li>
                 ))}
               </ol>
+              {!allSessions && d.logs.length > 5 && (
+                <Button size="sm" variant="ghost" className="mt-2 h-7 px-2 text-xs font-normal text-muted-foreground" onClick={() => setAllSessions(true)}>
+                  Show all {d.logs.length} sessions
+                </Button>
+              )}
             </section>
+
+            {d.closed.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-sm font-medium">Recently closed</h3>
+                <ul className="space-y-1 text-xs text-muted-foreground">
+                  {d.closed.map((i) => <li key={i.id}><span className="font-mono">{i.id}</span> {i.text}{i.closed ? ` (${i.closed})` : ""}</li>)}
+                </ul>
+              </section>
+            )}
 
             <section className="flex flex-wrap items-center gap-2 border-t pt-4">
               {d.status === "archived" ? (
@@ -288,21 +303,12 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction onClick={() => act({ action: "delete" }, "Moved to trash").then((ok) => ok && onClose())}>Move to trash</AlertDialogAction>
+                    <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => act({ action: "delete" }, "Moved to trash").then((ok) => ok && onClose())}>Move to trash</AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
               <span className="text-xs text-muted-foreground">Archive hides it but keeps it; delete moves it to the trash.</span>
             </section>
-
-            {d.closed.length > 0 && (
-              <section>
-                <h3 className="mb-2 text-sm font-medium">Recently closed</h3>
-                <ul className="space-y-1 text-xs text-muted-foreground">
-                  {d.closed.map((i) => <li key={i.id}><span className="font-mono">{i.id}</span> {i.text}{i.closed ? ` (${i.closed})` : ""}</li>)}
-                </ul>
-              </section>
-            )}
           </div>
         )}
       </SheetContent>

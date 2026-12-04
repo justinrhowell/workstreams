@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -33,6 +32,8 @@ export function BoardApp() {
   const [tab, setTab] = useState("board")
   // Which group the columns show: null is every workstream, "" the ones without a group.
   const [groupFilter, setGroupFilter] = useState<string | null>(null)
+  // Only the workstreams that have gone quiet (no session in `staleDays`).
+  const [staleOnly, setStaleOnly] = useState(false)
   const [query, setQuery] = useState("")
   const [found, setFound] = useState<SearchResult | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
@@ -112,6 +113,7 @@ export function BoardApp() {
   const searching = query.trim() !== "" && found?.query === query.trim() ? found : null
   const matched = searching ? new Set(searching.workstreams) : null
   const stale = board.workstreams.filter((w) => isStale(w, board.staleDays))
+  const quiet = staleOnly && stale.length > 0 // nothing stale any more: the filter lets go
   const archived = board.workstreams.filter((w) => w.status === "archived")
   const columns = showArchived ? [...COLUMNS, { status: "archived", label: "Archived", hint: "hidden everywhere else" }] : COLUMNS
   // A group that was renamed or emptied since it was picked no longer filters anything, and
@@ -134,16 +136,30 @@ export function BoardApp() {
     }
   }
 
-  return (
-    <div className="mx-auto max-w-7xl px-4 py-6">
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-        <h1 className="text-xl font-semibold">Workstreams</h1>
-        <p className="text-xs text-muted-foreground">
-          {board.root}
-          {board.counts.queued ? ` · ${board.counts.queued} summaries queued` : ""}
-        </p>
-      </div>
+  const TAB = "rounded-md px-2.5 py-1.5 text-sm font-normal text-muted-foreground data-[state=active]:bg-secondary data-[state=active]:font-medium data-[state=active]:text-foreground data-[state=active]:shadow-none"
+  const count = (n: number, what = "") => (n ? <span className="ml-1.5 text-xs tabular-nums text-muted-foreground">{n}{what}</span> : null)
+  const CHIP = "h-7 rounded-full px-2.5 text-xs font-normal"
 
+  return (
+    <Tabs value={tab} onValueChange={setTab}>
+      {/* One row: what this is, where you are in it, and which data folder it reads. */}
+      <header className="sticky top-0 z-20 border-b bg-background">
+        <div className="flex min-h-12 flex-wrap items-center gap-x-5 gap-y-1 px-4 py-1.5 sm:px-6">
+          <h1 className="text-sm font-semibold">ws<span className="sr-only"> workstreams</span></h1>
+          <TabsList className="h-auto gap-0.5 bg-transparent p-0">
+            <TabsTrigger value="board" className={TAB}>Board</TabsTrigger>
+            <TabsTrigger value="inbox" className={TAB}>Inbox{count(board.counts.inbox)}</TabsTrigger>
+            <TabsTrigger value="review" className={TAB}>Review{count(board.counts.review)}</TabsTrigger>
+            <TabsTrigger value="waiting" className={TAB}>Waiting on{count(board.counts.waitingOnMe, " on you")}</TabsTrigger>
+          </TabsList>
+          <p className="ml-auto truncate text-xs text-muted-foreground" title="The data folder this board reads">
+            {board.root}
+            {board.counts.queued ? ` · ${board.counts.queued} summaries queued` : ""}
+          </p>
+        </div>
+      </header>
+
+      <div className="px-4 py-4 sm:px-6">
       {/* A failed background refresh doesn't hide the board; it says the data may be out of date. */}
       {error && (
         <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-md border border-amber-300 p-3 text-sm text-amber-800 dark:text-amber-300">
@@ -154,31 +170,50 @@ export function BoardApp() {
         </div>
       )}
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
-          <TabsTrigger value="board">Board</TabsTrigger>
-          <TabsTrigger value="inbox">Inbox{board.counts.inbox ? ` (${board.counts.inbox})` : ""}</TabsTrigger>
-          <TabsTrigger value="review">Review{board.counts.review ? ` (${board.counts.review})` : ""}</TabsTrigger>
-          <TabsTrigger value="waiting">Waiting on{board.counts.waitingOnMe ? ` (${board.counts.waitingOnMe} on you)` : ""}</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="board" className="mt-4">
-          <div className="mb-4 max-w-xl">
-            <label htmlFor="ws-search" className="sr-only">Search workstreams, items, decisions and sessions</label>
-            <Input
-              id="ws-search"
-              ref={searchBox}
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery("") } }}
-              placeholder='Search items, decisions, sessions…  ("phrase", BG-3)   press /'
-              maxLength={200}
-              autoComplete="off"
-              spellCheck={false}
-            />
-            {searchError && <p role="alert" className="mt-1 text-xs text-red-600">Search failed: {searchError}</p>}
+        <TabsContent value="board" className="mt-0">
+          {/* Search, then the two ways to narrow the columns: one group, or only what has gone quiet. */}
+          <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="w-full sm:w-96">
+              <label htmlFor="ws-search" className="sr-only">Search workstreams, items, decisions and sessions</label>
+              <Input
+                id="ws-search"
+                ref={searchBox}
+                type="search"
+                className="h-8"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery("") } }}
+                placeholder="Search items, decisions, sessions…  ( / )"
+                title={'Every word must match. "A phrase" in quotes, or an ID such as BG-3. Press / to jump here.'}
+                maxLength={200}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            {board.groups.length > 0 && (
+              <div role="group" aria-label="Show one group" className="flex flex-wrap items-center gap-1">
+                {groupChips.filter((c) => c.value !== "" || c.count > 0 || group === "").map((c) => (
+                  <Button key={c.value ?? "\u0000all"} size="sm" variant={group === c.value ? "secondary" : "ghost"} className={CHIP} aria-pressed={group === c.value} onClick={() => setGroupFilter(c.value)}>
+                    {c.label} <span className="ml-1 tabular-nums text-muted-foreground">{c.count}</span>
+                  </Button>
+                ))}
+              </div>
+            )}
+            {/* Shown during a search too: the filter still narrows the columns then, so its off switch stays in reach. */}
+            {stale.length > 0 && (
+              <Button
+                size="sm"
+                variant={quiet ? "secondary" : "ghost"}
+                className={`${CHIP} ml-auto text-amber-700 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300`}
+                aria-pressed={quiet}
+                title={stale.map((w) => w.id).join(", ")}
+                onClick={() => setStaleOnly((v) => !v)}
+              >
+                No session in {board.staleDays}+ days <span className="ml-1 tabular-nums">{stale.length}</span>
+              </Button>
+            )}
           </div>
+          {searchError && <p role="alert" className="-mt-2 mb-3 text-xs text-red-600">Search failed: {searchError}</p>}
           <div aria-live="polite" className="sr-only">{searching ? `${searching.total} ${searching.total === 1 ? "match" : "matches"}` : ""}</div>
           {searching && <SearchResults result={searching} query={query} onOpen={open} onInbox={() => setTab("inbox")} />}
           {board.broken.length > 0 && (
@@ -189,39 +224,20 @@ export function BoardApp() {
               </ul>
             </div>
           )}
-          {!searching && stale.length > 0 && (
-            <p className="mb-3 text-sm text-amber-700 dark:text-amber-400">
-              {stale.length} {stale.length === 1 ? "workstream has" : "workstreams have"} had no session in {board.staleDays}+ days:{" "}
-              {stale.map((w, i) => (
-                <button key={w.id} className="underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={() => open(w.id)}>
-                  {w.id}{i < stale.length - 1 ? ", " : ""}
-                </button>
-              ))}
-            </p>
-          )}
-          {board.groups.length > 0 && (
-            <div role="group" aria-label="Show one group" className="mb-3 flex flex-wrap items-center gap-1">
-              <span className="mr-1 text-xs text-muted-foreground">Group</span>
-              {groupChips.map((c) => (
-                <Button key={c.value ?? "\u0000all"} size="sm" variant={group === c.value ? "secondary" : "ghost"} aria-pressed={group === c.value} onClick={() => setGroupFilter(c.value)}>
-                  {c.label} <span className="ml-1 text-xs text-muted-foreground tabular-nums">{c.count}</span>
-                </Button>
-              ))}
-            </div>
-          )}
-          <div className={`grid gap-4 md:grid-cols-2 ${showArchived ? "xl:grid-cols-5" : "xl:grid-cols-4"}`}>
+          {/* Active is where the work is, so it gets the room: its cards flow side by side, the other columns stay one card wide. */}
+          <div className={`grid items-start gap-x-6 gap-y-6 md:grid-cols-2 ${showArchived ? "xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))] 2xl:grid-cols-[minmax(0,3fr)_repeat(4,minmax(0,1fr))]" : "xl:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))] 2xl:grid-cols-[minmax(0,3fr)_repeat(3,minmax(0,1fr))]"}`}>
             {columns.map((col) => {
-              const cards = board.workstreams.filter((w) => w.status === col.status && (!matched || matched.has(w.id)) && (group === null || w.group === group))
+              const cards = board.workstreams.filter((w) => w.status === col.status && (!matched || matched.has(w.id)) && (group === null || w.group === group) && (!quiet || isStale(w, board.staleDays)))
               return (
                 <section key={col.status} aria-labelledby={`col-${col.status}`}>
-                  <h2 id={`col-${col.status}`} className="mb-2 flex items-baseline gap-2 text-sm font-medium">
-                    {col.label} <span className="text-muted-foreground">{cards.length}</span>
-                    {col.hint && <span className="text-xs font-normal text-muted-foreground">{col.hint}</span>}
+                  <h2 id={`col-${col.status}`} className="mb-2 flex items-baseline gap-2 border-b pb-1.5 text-sm font-medium">
+                    {col.label} <span className="font-normal tabular-nums text-muted-foreground">{cards.length}</span>
+                    {col.hint && <span className="ml-auto text-xs font-normal text-muted-foreground">{col.hint}</span>}
                   </h2>
                   {cards.length ? (
-                    <ul className="space-y-2">
+                    <ul className={col.status === "active" ? "grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2" : "space-y-2"}>
                       {cards.map((w) => (
-                        <li key={w.id}>
+                        <li key={w.id} className="min-w-0">
                           <Card w={w} stale={isStale(w, board.staleDays)} onOpen={() => open(w.id)} />
                         </li>
                       ))}
@@ -259,18 +275,18 @@ export function BoardApp() {
         )}
         </TabsContent>
 
-        <TabsContent value="inbox" className="mt-4">
+        <TabsContent value="inbox" className="mx-auto mt-0 max-w-4xl">
           <InboxList workstreams={board.workstreams} version={loadedAt} onChange={refresh} />
         </TabsContent>
 
-        <TabsContent value="review" className="mt-4">
+        <TabsContent value="review" className="mx-auto mt-0 max-w-4xl">
           <ReviewList version={loadedAt} onChange={refresh} onOpen={open} />
         </TabsContent>
 
-        <TabsContent value="waiting" className="mt-4">
+        <TabsContent value="waiting" className="mx-auto mt-0 max-w-4xl">
           <WaitingList version={loadedAt} onOpen={open} />
         </TabsContent>
-      </Tabs>
+      </div>
 
       <WorkstreamSheet
         id={selected}
@@ -282,33 +298,58 @@ export function BoardApp() {
         }}
         onError={(m) => toast.error(m)}
       />
-    </div>
+    </Tabs>
   )
 }
 
+// Counts read as one quiet line. What is yours to do (items waiting on you, drafts to review)
+// is the only part that stands out; a finished workstream that still has open items says so.
 function Card({ w, stale, onOpen }: { w: Workstream; stale: boolean; onOpen: () => void }) {
+  const live = w.status === "active" || w.status === "waiting"
+  const finished = w.status === "done" || w.status === "archived"
+  const onOthers = w.waitingItems - w.waitingOnMe
+  const facts: { key: string; text: string; tone?: "strong" | "warn" }[] = []
+  if (w.open > 0) facts.push(finished ? { key: "open", text: `${w.open} still open`, tone: "warn" } : { key: "open", text: `${w.open} open` })
+  else if (live) facts.push({ key: "open", text: "nothing open" })
+  if (w.waitingOnMe > 0) facts.push({ key: "me", text: `${w.waitingOnMe} on you`, tone: "strong" })
+  if (onOthers > 0) facts.push({ key: "others", text: w.waitingOnMe > 0 ? `${onOthers} on others` : `${onOthers} waiting` })
+  const summary = live && w.lastSummary ? w.lastSummary.text : ""
   return (
-    <button
-      onClick={onOpen}
-      className="block w-full rounded-md border bg-card p-3 text-left transition-colors hover:border-foreground/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-sm font-medium leading-snug">{w.title}</span>
-        <span className={`shrink-0 text-xs tabular-nums ${stale ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>
+    <div className="relative h-full rounded-lg border bg-card px-3 py-2.5 transition-colors hover:border-foreground/40 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring">
+      <div className="flex items-baseline justify-between gap-3">
+        {/* The button's hit area covers the whole card; its name is the title alone. */}
+        <button
+          onClick={onOpen}
+          aria-describedby={summary ? `sum-${w.id}` : undefined}
+          className="line-clamp-2 text-left text-sm font-medium leading-snug after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0"
+        >
+          {w.title}
+        </button>
+        <span
+          className={`shrink-0 text-xs tabular-nums ${stale ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}
+          title={`Last session ${ago(w.lastActivity)} ago`}
+        >
           {ago(w.lastActivity)}
+          <span className="sr-only"> since the last session{stale ? ", gone quiet" : ""}</span>
         </span>
       </div>
-      <div className="mt-1 text-xs text-muted-foreground">
+      <div className="mt-0.5 truncate text-xs text-muted-foreground">
         {w.id}
         {w.group ? ` · ${w.group}` : ""}
       </div>
-      {w.waiting_on && <div className="mt-1 text-xs">Waiting on {w.waiting_on}</div>}
-      <div className="mt-2 flex flex-wrap gap-1">
-        <Badge variant="secondary">{w.open} open</Badge>
-        {w.waitingItems > 0 && <Badge variant="outline">{w.waitingItems} waiting</Badge>}
-        {w.proposals > 0 && <Badge>{w.proposals} to review</Badge>}
-      </div>
-      {w.lastSummary && <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">{w.lastSummary.text}</p>}
-    </button>
+      {w.waiting_on && <div className="mt-1 line-clamp-1 text-xs">Waiting on {w.waiting_on}</div>}
+      {(facts.length > 0 || w.proposals > 0) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
+          {facts.map((f, i) => (
+            <span key={f.key} className={f.tone === "strong" ? "font-medium text-foreground" : f.tone === "warn" ? "text-amber-700 dark:text-amber-400" : ""}>
+              {i > 0 && <span aria-hidden className="mr-1.5 font-normal text-muted-foreground">·</span>}
+              {f.text}
+            </span>
+          ))}
+          {w.proposals > 0 && <span className="ml-auto rounded-full border border-foreground/25 px-1.5 text-foreground">{w.proposals} to review</span>}
+        </div>
+      )}
+      {summary && <p id={`sum-${w.id}`} className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">{summary}</p>}
+    </div>
   )
 }

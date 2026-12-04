@@ -609,8 +609,10 @@ async function linkSession(link, meta, session_id, t) {
     // Same session ending again (e.g. after a resume): refresh its own file.
     const { data, content } = parseMd(store.normalizeEol(await fs.readFile(existing.file, "utf-8")))
     const files = [...new Set([...(data.files_touched || []), ...meta.files_touched])]
-    // Started for this workstream once (WS_ID), it stays so: a later end without WS_ID doesn't make it the folder's guess.
-    const filedBy = data.filed_by === "ws_id" ? { filed_by: "ws_id" } : {}
+    // How it came to be here stays on the log once it was put here on purpose: started for this
+    // workstream (WS_ID), assigned or refiled by hand. A later end doesn't make it the folder's
+    // guess, nor turn a person's filing into WS_ID's.
+    const filedBy = ["ws_id", ...HAND_FILED].includes(data.filed_by) ? { filed_by: data.filed_by } : {}
     await writeLogFile(existing.file, { ...data, ...meta, ...filedBy, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
     return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") }
   }
@@ -771,11 +773,13 @@ async function withdrawFolderFiling(session, to) {
       // The queued summary goes first, under the lock its worker holds while it publishes a
       // draft; then the draft is looked for once more, so none is left behind for a log that is gone.
       for (const qfile of [path.join(summarize.QUEUE_DIR, `${tag}.json`), path.join(summarize.QUEUE_DIR, "failed", `${tag}.json`)]) {
-        if ((await store.readText(qfile).catch(() => null)) === null) continue
+        if ((await store.readText(qfile)) === null) continue
         await store.withLock(qfile, async () => {
-          try { if (JSON.parse(await fs.readFile(qfile, "utf-8")).ws === w.id) await fs.rm(qfile, { force: true }) } catch {}
+          const raw = await store.readText(qfile)
+          if (raw !== null && JSON.parse(raw).ws === w.id) await fs.rm(qfile, { force: true })
         })
       }
+      // (A queue file that can't be read stops here, before the log goes: the error is the hook's to record.)
       if (await drafted()) return
       for (const l of now) { await fs.rm(l.file, { force: true }); store.touched(l.file) }
     })

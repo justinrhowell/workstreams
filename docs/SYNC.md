@@ -48,7 +48,8 @@ set it up, and it needs nothing but git and an SSH-reachable (or local) git remo
 - **`ws item move`, `ws refile` and sync.** A moved item leaves its old line behind, closed, with
   a note of where it went: a line that was simply deleted would come back from another machine
   at the next sync. A refiled session's log is removed from the old workstream on every machine
-  and appears in the new one. Both are refused between the main data folder and a share (or
+  and appears in the new one (if another machine changed that log meanwhile, for example by
+  accepting its draft, sync stops with a conflict to settle by hand, like any other). Both are refused between the main data folder and a share (or
   between two shares) unless you pass `--across-shares`, and run `ws sync` first for the same
   reason as before a merge. If two machines move items to the same workstream before syncing,
   one new ID is renumbered; the item's `from:` line still names where it came from, while the

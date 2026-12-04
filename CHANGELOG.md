@@ -14,7 +14,7 @@ Fixes to 0.7.0's handling of a session that ended without notes, was filed by it
 - The folder's placeholder entry is withdrawn only after the session's entry in the other workstream is written. Before, a session-end hook that was cut short between the two could leave the session filed nowhere.
 - It is not withdrawn across a sync share's edge, nor when someone added text under the hook's line.
 - A queued summary for the old workstream is removed under the lock its worker holds, so no draft is left behind for an entry that is gone.
-- A session started for a workstream (`WS_ID`, `ws go`) keeps that mark when it ends again without it.
+- A session started for a workstream (`WS_ID`, `ws go`) keeps that mark when it ends again without it, and one you filed by hand keeps yours when it ends once with `WS_ID`.
 - When a refile can't queue the new summary, the command it names now works: it prints the whole session id, and `ws summarize <id> --session` also takes the short form `ws show` prints.
 
 ### Docs

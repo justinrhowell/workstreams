@@ -68,7 +68,6 @@ ws merge shop-old shop --yes
 ws doctor --overlap         # folders inside folders, shared item prefixes, open items in finished workstreams
 ws item move shop S-4 blog  # one item to the workstream it belongs to
 ws refile 3f2a91c0 blog     # one session that was filed under the wrong workstream (ids: ws show shop)
-ws refile --relink --dry-run   # every session its folder filed that wrote its notes to one other workstream
 ws refile --relink --dry-run       # every session that logged its notes to another workstream
 ```
 

@@ -199,7 +199,8 @@ export function BoardApp() {
                 ))}
               </div>
             )}
-            {!searching && stale.length > 0 && (
+            {/* Shown during a search too: the filter still narrows the columns then, so its off switch stays in reach. */}
+            {stale.length > 0 && (
               <Button
                 size="sm"
                 variant={quiet ? "secondary" : "ghost"}

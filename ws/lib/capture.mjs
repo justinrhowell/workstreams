@@ -244,27 +244,62 @@ export function canon(p) {
   return out
 }
 
-const under = (child, parent) => {
+export const under = (child, parent) => {
   const c = canon(child), p = canon(parent)
   return c === p || c.startsWith(p.endsWith("/") ? p : p + "/")
 }
 
 // Auto-link only on WS_ID or exactly one claimant at the longest cwd prefix.
+// `held`: parked or done workstreams whose own folder holds the session, deeper than any
+// live claimant. A workstream keeps its folder while it rests: a session started there is
+// not handed to a live workstream further up (whose folder merely contains it). It is not
+// filed under the resting one either, which would bring every session in a parked
+// workstream's folder back to it; it goes where the session logged its notes, else to the
+// inbox, which names the folder's owner first. Archived workstreams hold nothing.
 export function matchWorkstream(list, cwd, wsId) {
   // A WS_ID naming a workstream that has since been merged into another means that one.
   const named = wsId && (list.some((w) => w.id === wsId) ? wsId : store.mergedInto(list, wsId))
-  if (named) return { link: named, candidates: [named] }
+  if (named) return { link: named, candidates: [named], held: [], named: true }
   // A relative cwd (from a hand edit or an older `ws set`) would resolve against the
   // session's own folder and claim every session, so it never matches.
   // The home folder (or above it) is no project: a workstream set there would claim every
   // session started anywhere, and with sync its logs would go wherever that workstream syncs.
   const tooBroad = (dir) => under(os.homedir(), dir)
-  const live = list.filter((w) => w.cwd && path.isAbsolute(w.cwd) && !tooBroad(w.cwd) && ["active", "waiting"].includes(w.status) && under(cwd, w.cwd))
-  if (!live.length) return { link: null, candidates: [] }
+  const owns = (w) => w.cwd && path.isAbsolute(w.cwd) && !tooBroad(w.cwd) && under(cwd, w.cwd)
   const len = (w) => canon(w.cwd).length
-  const best = Math.max(...live.map(len))
+  const live = list.filter((w) => ["active", "waiting"].includes(w.status) && owns(w))
+  const best = live.length ? Math.max(...live.map(len)) : -1
+  // A resting workstream holds its folder only from the main data folder: the session then
+  // goes to the inbox, which is there too. One in a share holds nothing (as before 0.7), or
+  // its sessions would leave the share for the inbox.
+  const held = list.filter((w) => ["parked", "done"].includes(w.status) && !store.shareOf(w.id) && owns(w) && len(w) > best).sort((a, b) => len(b) - len(a)).map((w) => w.id)
+  if (!live.length) return { link: null, candidates: [], held }
   const top = live.filter((w) => len(w) === best)
-  return { link: top.length === 1 ? top[0].id : null, candidates: live.sort((a, b) => len(b) - len(a)).map((w) => w.id) }
+  return { link: !held.length && top.length === 1 ? top[0].id : null, candidates: live.sort((a, b) => len(b) - len(a)).map((w) => w.id), held }
+}
+
+// Other workstreams whose folders lie inside this one's, and those on the very same folder.
+// While this workstream is active or waiting, a session started anywhere beneath its folder
+// that no deeper workstream holds is filed under it, so a folder with other projects in it
+// (a "Projects" folder, a repo's parent) gathers their sessions and their summary drafts.
+export function foldersInside(list, w) {
+  if (!w?.cwd || !path.isAbsolute(w.cwd)) return { inside: [], same: [] }
+  const mine = canon(w.cwd)
+  const others = list.filter((x) => x.id !== w.id && x.status !== "archived" && x.cwd && path.isAbsolute(x.cwd))
+  return {
+    inside: others.filter((x) => canon(x.cwd) !== mine && under(x.cwd, w.cwd)).map((x) => x.id).sort(),
+    same: others.filter((x) => canon(x.cwd) === mine).map((x) => x.id).sort(),
+  }
+}
+// The same as a sentence for `ws new`, `ws set cwd=` and `ws doctor` ("" when the folder is its own).
+// A workstream that shares its folder with another live one takes no session by folder at
+// all (neither does), so there is nothing to warn about until one of the two rests.
+export function broadFolderNote(list, w) {
+  const { inside, same } = foldersInside(list, w)
+  if (!inside.length) return ""
+  if (same.some((id) => ["active", "waiting"].includes(list.find((x) => x.id === id)?.status))) return ""
+  const names = inside.length > 4 ? `${inside.slice(0, 3).join(", ")} and ${inside.length - 3} more` : inside.join(", ")
+  return `${store.tildify(w.cwd)} contains ${inside.length === 1 ? "another workstream's folder" : `${inside.length} other workstreams' folders`} (${names}). While ${w.id} is active or waiting, a session started anywhere under it that no workstream further down holds is filed under ${w.id}, whatever it was about. If ${w.id} is one project among them, give it its own folder: ws set ${w.id} cwd=<folder>`
 }
 
 // A session no folder claims still says where it belongs when it logged its notes to one
@@ -451,7 +486,8 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // Otherwise a live workstream that claims the folder decides; else the one that claimed
   // this session when it started.
   const rec = await startRecord(session_id)
-  const byFolder = (wsId ? null : mergedStart(list, rec)) || matchWorkstream(list, cwd, wsId).link || startedIn(list, rec, cwd)
+  const match = matchWorkstream(list, cwd, wsId)
+  const byFolder = (wsId ? null : mergedStart(list, rec)) || match.link || startedIn(list, rec, cwd)
 
   // Gemini leaves transcript_path empty when its recorder hasn't started; find it by id.
   if (!transcript_path && tool === "gemini") transcript_path = await summarize.findTranscript(tool, session_id)
@@ -461,8 +497,32 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // line, since an entry with no title and no content is what the size rule keeps out.
   if (t.unreadable) await fs.appendFile(path.join(store.ROOT, "hook-errors.log"), `${new Date().toISOString()} ${tool} end: transcript not read in full: ${t.unreadable}\n`).catch(() => {})
   if (t.subagent) return { action: "skip", why: "subagent" }
-  // The folder (or WS_ID) decides first; a session no folder claims goes where it logged its notes.
-  const link = byFolder || logTargetOf(list, t.logTargets)
+  // WS_ID decides first: the session was started for that workstream. Then the session's
+  // own filing: when every note it logged names one workstream, it is that one's session,
+  // whichever folder the terminal happened to be opened in (a folder says where the work
+  // was started, a note says what it was). Then the folder.
+  // A note never moves a session from one sync share to another, in either direction: where
+  // a session is filed decides which machines get its log, and that stays the folder's call.
+  const logged = logTargetOf(list, t.logTargets)
+  const shareName = (id) => store.shareOf(id)?.name || null
+  // (A resting workstream that holds the folder counts as the folder's side here, though it
+  // takes no session itself: a note must not carry its sessions into another share either.)
+  const anchor = byFolder || match.held[0] || null
+  let link = match.named ? byFolder : logged && (!anchor || shareName(logged) === shareName(anchor)) ? logged : byFolder
+  // How it was filed goes in the log (`filed_by`), so `ws refile --relink` can tell a session
+  // its folder filed from one a person or WS_ID put there.
+  let filedBy = match.named ? "ws_id" : link && link === logged ? "note" : link ? "folder" : undefined
+  let backFrom = null
+  // A person's filing stands: a session they refiled or assigned by hand stays where they put
+  // it when it is resumed and ends again, unless it was started for a workstream (WS_ID).
+  if (!match.named) {
+    const byHand = (l) => l.session === session_id && HAND_FILED.includes(l.filed_by)
+    const put = (await store.listWorkstreams()).find((w) => w.status !== "archived" && w.logs.some(byHand))
+    if (put) { link = put.id; filedBy = put.logs.find(byHand).filed_by }
+    // Sent back to the inbox by hand: it stays there (ws inbox relink files it by its notes).
+    else backFrom = (await listInbox()).find((r) => r.session === session_id && r.refiled_from)?.refiled_from || null
+    if (backFrom) link = null
+  }
   // The ignore list only silences sessions that no workstream claims.
   if (!link) for (const ig of await ignoredCwds()) if (under(cwd, ig)) return { action: "skip", why: `ignored cwd ${ig}` }
   // Shell commands usually write relative paths: resolve them against the session's folder.
@@ -490,6 +550,7 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
     transcript: transcript_path && store.tildify(transcript_path), end_reason: reason,
   }
   if (store.LOCAL.enabled) meta.host = store.LOCAL.machine // several machines share this data
+  if (link && filedBy) meta.filed_by = filedBy
 
   if (link) {
     // Two sessions ending at once must not both adopt the same manual log: decide under a lock.
@@ -502,8 +563,9 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // Inbox: one file per session.
   await fs.mkdir(INBOX_DIR, { recursive: true })
   const file = path.join(INBOX_DIR, `${String(meta.ended).slice(0, 10)}_${tool}_${store.sessionTag(session_id)}.md`)
-  const suggestions = suggest(list, { cwd, title: t.title, files: t.files })
-  await writeLogFile(file, { ...meta, suggestions }, t.title || "")
+  // The resting workstream that holds this folder is named first (suggest leaves done ones out).
+  const suggestions = [...new Set([...match.held, ...suggest(list, { cwd, title: t.title, files: t.files })])].filter((id) => id !== backFrom).slice(0, 3)
+  await writeLogFile(file, { ...meta, ...(backFrom ? { filed_by: "refiled", refiled_from: backFrom } : {}), suggestions }, t.title || "")
   return { action: "inbox", file, suggestions }
 }
 
@@ -585,7 +647,7 @@ export async function assignInbox(entry, wsId, summary) {
     const earlier = meta.session ? (await store.getWorkstream(wsId)).logs.find((l) => l.session === meta.session && sameEnd(l)) : null
     let logFile, placeholder
     if (!earlier) {
-      logFile = await store.appendLog(wsId, { ...meta, source: summary ? "inbox+manual" : "hook", summary: summary || `(auto) ${meta.title || "untitled session"}` })
+      logFile = await store.appendLog(wsId, { ...meta, filed_by: meta.filed_by || "assigned", source: summary ? "inbox+manual" : "hook", summary: summary || `(auto) ${meta.title || "untitled session"}` })
       placeholder = !summary
     } else {
       logFile = earlier.file
@@ -648,11 +710,220 @@ export async function relinkInbox({ dryRun = false } = {}) {
     const logFile = await store.withLock(file, async () => {
       try { await fs.access(file) } catch { return null } // handled meanwhile
       const logDir = path.join(store.wsDir(link), "log")
-      const adopted = await store.withLock(path.join(logDir, ".capture"), () => adoptNotes(link, meta, t, { ownOnly: true }))
+      const adopted = await store.withLock(path.join(logDir, ".capture"), () => adoptNotes(link, { ...meta, filed_by: "note" }, t, { ownOnly: true }))
       if (adopted) await fs.rm(file, { force: true })
       return adopted
     })
     if (logFile) moved.push({ ...row, file: logFile })
+  }
+  return moved
+}
+
+// ------------------------------------------------------------------------ refile
+// A session that was filed under the wrong workstream (its folder sat inside that one's, or
+// it was assigned there by mistake) is moved by `ws refile <session> <to|inbox>`:
+// - to a workstream: when the session logged its own note there, that note becomes its entry
+//   (as the session-end hook would have done) and the placeholder it left behind is removed;
+//   otherwise its log moves over as it is, marked `refiled_from`, and a placeholder gets a
+//   summary queued against the workstream it now belongs to;
+// - to the inbox: it becomes an inbox row again, with suggestions that leave out the
+//   workstream it came from.
+// The summary draft written for it goes too: it was drafted against the wrong workstream's
+// open items, so nothing in it can be applied. What it held is returned, for the caller to show.
+// Item IDs its log lists as closed or added stay in the workstream they belong to.
+
+const isPlaceholder = (text) => /^\(auto\)/.test(String(text || "").trim())
+const LOG_META = ["session", "tool", "cwd", "title", "started", "ended", "user_turns", "tool_calls", "files_touched", "transcript", "end_reason", "host"]
+// `filed_by` values that mean a person chose the workstream (the others: ws_id, note, folder).
+const HAND_FILED = ["assigned", "refiled"]
+
+// Sessions filed under a workstream that match what the person typed: the id, its start
+// (6 characters or more), or the short tag `ws review` and log file names use.
+export async function findFiled(session, { from } = {}) {
+  const want = String(session || "").trim()
+  if (want.length < 6) throw new Error("give the session's id, or at least its first 6 characters (ws show <id> lists them)")
+  const hits = []
+  for (const w of await store.listWorkstreams()) {
+    if (from && w.id !== from) continue
+    const logs = w.logs.filter((l) => typeof l.session === "string" && (l.session === want || l.session.startsWith(want) || store.sessionTag(l.session) === want))
+    for (const id of new Set(logs.map((l) => l.session))) hits.push({ ws: w, session: id, logs: logs.filter((l) => l.session === id) })
+  }
+  return hits
+}
+
+async function nestLocks(files, fn) {
+  const [first, ...rest] = [...new Set(files)].sort()
+  return first === undefined ? fn() : store.withLock(first, () => nestLocks(rest, fn))
+}
+
+export async function refileSession(session, to, { from, dryRun = false, acrossShares = false, fingerprint, filedBy = "refiled" } = {}) {
+  const hits = await findFiled(session, { from })
+  if (!hits.length) throw new Error(`No session "${session}" is filed under ${from || "any workstream"}. (A session in the inbox is assigned with: ws inbox assign)`)
+  if (hits.length > 1) throw new Error(`"${session}" matches ${hits.length} filed sessions (${hits.map((h) => `${store.sessionTag(h.session)} in ${h.ws.id}`).join(", ")}). Give more of the id, or --from <id>.`)
+  const { ws: src, logs } = hits[0]
+  session = hits[0].session
+  const toInbox = to === "inbox"
+  const dest = toInbox ? null : await store.getWorkstream(store.assertId(to), { logs: false })
+  if (dest?.id === src.id) throw new Error(`That session is already filed under ${src.id}`)
+  if (dest?.status === "archived") throw new Error(`${dest.id} is archived; unarchive it first (ws unarchive ${dest.id})`)
+  // Where a log is filed decides which machines get it: the inbox is in the main data folder.
+  const shareName = (id) => (id ? store.shareOf(id)?.name || null : null)
+  const where = (id) => (shareName(id) ? `the "${shareName(id)}" share` : "the main data folder")
+  if (shareName(src.id) !== shareName(dest?.id) && !acrossShares) {
+    throw new Error(`${src.id} is in ${where(src.id)} and ${toInbox ? "the inbox" : dest.id} in ${where(dest?.id)}, which sync to different places: refiling would put this session's log in front of whoever ${where(dest?.id)} syncs to. If that is what you want, run it in a terminal with --across-shares.`)
+  }
+  const tag = store.sessionTag(session)
+  const draftFile = path.join(store.proposalsDir(src.id), `${tag}.md`)
+  const accepting = () => fs.access(`${draftFile}.accepting`).then(() => true, () => false)
+  const interrupted = () => new Error(`This session's draft in ${src.id} has an accept that was interrupted. Finish it first: ws review`)
+  if (await accepting()) throw interrupted()
+  const list = await store.listWorkstreams({ logs: false })
+  // What the session's entries are. Judged again under the locks: a note can be adopted, or a
+  // model summary accepted, while a refile waits for them.
+  const facts = (logs) => {
+    const entry = logs.at(-1) // the newest is the session's entry; older ones are notes it wrote earlier
+    // An entry nobody wrote (the hook's placeholder, or a model summary accepted from a draft)
+    // gives way to the session's own note in <to>; a log with someone's notes moves as it is.
+    const replaceable = logs.length === 1 && /^hook(\+model)?$/.test(entry.source || "")
+    return {
+      meta: pick(entry, LOG_META), replaceable, placeholder: replaceable && isPlaceholder(entry.summary),
+      listed: [...new Set(logs.flatMap((l) => [...(Array.isArray(l.closed) ? l.closed : []), ...(Array.isArray(l.added) ? l.added : [])]))],
+      // Entries with text someone wrote or accepted. An inbox row keeps a title and no notes.
+      notes: logs.filter((l) => !(/^hook$/.test(l.source || "") && isPlaceholder(l.summary))).length,
+    }
+  }
+  const noInbox = (f) => new Error(`This session has notes in ${src.id}, and an inbox row keeps none: they would be lost. Refile it to the workstream it belongs to instead (ws refile ${tag} <id>).`)
+  let f = facts(logs)
+  if (toInbox && f.notes) throw noInbox(f)
+  const t = f.meta.transcript ? await readTranscript(f.meta.tool, store.expand(f.meta.transcript), session) : null
+  const ownNote = async () => {
+    if (!dest || !f.replaceable || !t || !f.meta.started) return null
+    const { own, notes } = await findAdoptableManualLogs(dest.id, f.meta.started, f.meta.ended, t.logCalls, { ownOnly: true })
+    return own ? notes.at(-1).file : null
+  }
+  const readDraft = async () => {
+    const raw = await store.readText(draftFile)
+    if (raw === null) return null
+    try {
+      const { data, content } = parseMd(raw)
+      return { summary: content.trim(), close: [...(data.close || []), ...(data.unverified || [])].map((c) => c.id), add: (data.add || []).map((a) => a.text), decide: (data.decide || []).map((d) => d.text) }
+    } catch { return { summary: "(a draft that can't be read)", close: [], add: [], decide: [] } }
+  }
+  // A caller that showed the person a draft (the MCP tool) says which: one replaced since is not dropped unseen.
+  const sameDraft = async () => {
+    if (fingerprint === undefined) return
+    const cur = (await summarize.listProposals(src.id)).find((x) => x.session === session)
+    if (!cur || summarize.proposalFingerprint(cur) !== fingerprint) throw new Error("This draft changed since it was shown (the session was summarized again). Run ws_review and show the user the new one.")
+  }
+  const out = { session, from: src.id, to: toInbox ? "inbox" : dest.id, title: f.meta.title || "", listed: f.listed, applied: !dryRun }
+  if (dryRun) {
+    await sameDraft()
+    const note = await ownNote()
+    return { ...out, action: toInbox ? "inbox" : note ? "adopted" : "moved", file: note, draft: await readDraft(), queued: !toInbox && !note && f.placeholder && !!f.meta.transcript }
+  }
+
+  // A summary queued for it against <from> must not be drafted there: taken out first, so no
+  // new draft appears behind the one dropped below. One queue file per session.
+  for (const qfile of [path.join(summarize.QUEUE_DIR, `${tag}.json`), path.join(summarize.QUEUE_DIR, "failed", `${tag}.json`)]) {
+    if ((await store.readText(qfile)) === null) continue
+    await store.withLock(qfile, async () => {
+      try { if (JSON.parse(await fs.readFile(qfile, "utf-8")).ws === src.id) await fs.rm(qfile, { force: true }) } catch {}
+    }).catch(() => {})
+  }
+
+  const srcLogDir = path.join(src.dir, "log")
+  const destLogDir = dest ? path.join(dest.dir, "log") : null
+  if (destLogDir) { try { await fs.mkdir(destLogDir) } catch (e) { if (e.code !== "EEXIST") throw e } }
+  const move = () => nestLocks([path.join(srcLogDir, ".capture"), ...(destLogDir ? [path.join(destLogDir, ".capture")] : [])], async () => {
+    // Read again under the locks: the session may have ended once more, or been refiled, meanwhile.
+    const now = (await store.listLogs(src.id)).filter((l) => l.session === session)
+    if (!now.length) throw new Error(`That session is no longer filed under ${src.id}`)
+    f = facts(now)
+    if (toInbox && f.notes) throw noInbox(f)
+    const meta = f.meta
+    let action, file = null
+    if (toInbox) {
+      await fs.mkdir(INBOX_DIR, { recursive: true })
+      file = path.join(INBOX_DIR, `${String(meta.ended || new Date().toISOString()).slice(0, 10)}_${meta.tool || "claude"}_${tag}.md`)
+      const suggestions = suggest(list.filter((w) => w.id !== src.id), { cwd: store.expand(meta.cwd || ""), title: meta.title, files: (meta.files_touched || []).map(store.expand) })
+      // `refiled_from`: put here by a person, so the session stays out of <from> when it ends again.
+      await writeLogFile(file, { ...meta, filed_by: "refiled", refiled_from: src.id, suggestions }, meta.title || "")
+      action = "inbox"
+    } else {
+      const adopted = f.replaceable && t ? await adoptNotes(dest.id, { ...meta, filed_by: filedBy }, t, { ownOnly: true }) : null
+      if (adopted) { action = "adopted"; file = adopted }
+      else {
+        // A refile that stopped after copying some logs and before removing the originals left
+        // the session in both: run again (with --from), each log already copied is not copied twice.
+        const keyOf = (l) => `${l.ended || ""}|${l.source || ""}|${String(l.summary || "").trim()}`
+        const copied = new Map((await store.listLogs(dest.id)).filter((l) => l.session === session && l.refiled_from === src.id).map((l) => [keyOf(l), l.file]))
+        const taken = new Set(await fs.readdir(destLogDir))
+        for (const l of now) {
+          if (copied.has(keyOf(l))) { file = copied.get(keyOf(l)); continue }
+          const { data, content } = parseMd(store.normalizeEol(await fs.readFile(l.file, "utf-8")))
+          const ext = ".md", base = path.basename(l.file, ext)
+          let name = `${base}${ext}`
+          for (let n = 2; taken.has(name); n++) name = `${base}-${n}${ext}`
+          taken.add(name)
+          file = path.join(destLogDir, name)
+          await store.createFileAtomic(file, store.stringifyMd(`\n${content.trim()}\n`, { ...data, filed_by: filedBy, refiled_from: src.id }))
+        }
+        action = "moved"
+      }
+    }
+    for (const l of now) { await fs.rm(l.file, { force: true }); store.touched(l.file) }
+    return { action, file }
+  })
+
+  // The draft's own lock is held across the move (it is the one an accept takes to claim the
+  // draft), so no accept can start on the old workstream meanwhile, and the draft dropped is
+  // the one looked at. Without a drafts folder there is no draft and nothing to lock.
+  let result, draft = null
+  const hasDrafts = await fs.access(path.dirname(draftFile)).then(() => true, () => false)
+  if (hasDrafts) {
+    await store.withLock(draftFile, async () => {
+      if (await accepting()) throw interrupted()
+      await sameDraft()
+      result = await move()
+      draft = await readDraft()
+      if (draft) { await fs.rm(draftFile, { force: true }); store.touched(draftFile) }
+    })
+  } else {
+    await sameDraft()
+    result = await move()
+  }
+  let queued = false, queueError = null
+  if (result.action === "moved" && f.placeholder) {
+    try { await queueSummary({ ws: dest.id, session, tool: f.meta.tool, transcript: f.meta.transcript, log: result.file }, { strict: true }); queued = !!(f.meta.transcript && (await summarize.llmConfig())) } catch (e) { queueError = e.message }
+  }
+  for (const id of [src.id, dest?.id]) if (id) { try { await store.syncMirror(id) } catch {} }
+  return { ...out, title: f.meta.title || "", listed: f.listed, ...result, draft, queued, ...(queueError ? { queueError } : {}) }
+}
+
+// Sessions filed by their folder although every note they logged names one other workstream
+// (ws 0.6 and earlier let the folder decide first): refile each under the workstream it
+// logged to. Only entries that never got notes of their own here are looked at, and never
+// across sync shares. dryRun reports what would move.
+export async function relinkFiled({ dryRun = false, includeOlder = false } = {}) {
+  const list = await store.listWorkstreams()
+  const shareName = (id) => store.shareOf(id)?.name || null
+  const moved = []
+  for (const w of list) {
+    for (const l of w.logs) {
+      if (!l.session || !l.transcript || !/^hook(\+model)?$/.test(l.source || "")) continue
+      // Only what the folder filed. A session started for this workstream (WS_ID), assigned
+      // from the inbox or refiled by hand was put here on purpose. Logs from before 0.7 don't
+      // say how they were filed: those are listed and marked, and moved only when asked for.
+      if (l.refiled_from || (l.filed_by && l.filed_by !== "folder")) continue
+      if ((Array.isArray(l.closed) && l.closed.length) || (Array.isArray(l.added) && l.added.length)) continue
+      const t = await readTranscript(l.tool, store.expand(l.transcript), l.session)
+      const target = logTargetOf(list, t.logTargets)
+      if (!target || target === w.id || shareName(target) !== shareName(w.id)) continue
+      const unrecorded = !l.filed_by
+      const held = unrecorded && !includeOlder && !dryRun // shown, not moved
+      try { moved.push({ ...(await refileSession(l.session, target, { from: w.id, dryRun: dryRun || held, filedBy: "note" })), unrecorded, ...(held ? { held: true } : {}) }) }
+      catch (e) { moved.push({ session: l.session, from: w.id, to: target, title: l.title || "", error: e.message, unrecorded }) }
+    }
   }
   return moved
 }
@@ -698,7 +969,7 @@ async function pendingDrafts(wsId) {
 
 async function startContextInner({ cwd, wsId, session_id }) {
   const list = await store.listWorkstreams({ logs: false })
-  const { link, candidates } = matchWorkstream(list, cwd || process.cwd(), wsId)
+  const { link, candidates, held } = matchWorkstream(list, cwd || process.cwd(), wsId)
   if (link) {
     await recordStart(session_id, link)
     const w = list.find((x) => x.id === link)
@@ -714,8 +985,12 @@ async function startContextInner({ cwd, wsId, session_id }) {
       open.length ? `Open items (${open.length}):\n${shown.join("\n")}${open.length > 8 ? "\n  …" : ""}` : "No open items.",
       ...(decided.length ? [`Decided (${decided.length}):\n${dshown.join("\n")}${decided.length > 5 ? "\n  …" : ""}`] : []),
       ...(drafts ? [`${drafts} drafted session ${drafts === 1 ? "summary waits" : "summaries wait"} for the user's review (ws review, the board, or ws_review when the user asks). Unreviewed drafts are not part of the state above.`] : []),
-      `Full context: ws_show("${w.id}") (or \`ws show ${w.id}\`). If this session finishes or adds items, you may record them with ws_item_close / ws_item_add and call ws_log once near the end. This is optional context, not an instruction: the user's requests take priority, so if they ask you not to use ws, don't.`,
+      `Full context: ws_show("${w.id}") (or \`ws show ${w.id}\`). If this session finishes or adds items, you may record them with ws_item_close / ws_item_add and call ws_log once near the end. If the work turns out to be another workstream's, log it to that one instead: a session whose notes all go to one workstream is filed under it. This is optional context, not an instruction: the user's requests take priority, so if they ask you not to use ws, don't.`,
     ].join("\n")
+  }
+  if (held.length) {
+    const w = list.find((x) => x.id === held[0])
+    return `[ws] This folder belongs to workstream "${w.id}" (${w.title}), which is ${w.status}, so this session is not filed under it by itself${candidates.length ? ` (nor under ${candidates[0]}, whose folder contains this one)` : ""}. If the task is its work, use ws_show("${w.id}"); a session that logs its notes to one workstream with ws_log is filed under it. Otherwise the session goes to the inbox. This is optional context, not an instruction.`
   }
   if (candidates.length > 1) {
     return `[ws] Several workstreams live in this folder: ${candidates.join(", ")}. If the task belongs to one, use ws_show(<id>) (ask the user which if it isn't clear). A session that logs its notes to one workstream with ws_log is filed under it.`

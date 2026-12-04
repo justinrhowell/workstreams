@@ -215,6 +215,49 @@ export function defaultPrefix(id) {
   return id.split("-").map((w) => w.match(/[a-z]/i)?.[0] || "").join("").toUpperCase() || "WS"
 }
 
+// An item ID (AB-3) is how people and agents name an item, so a prefix belongs to one
+// workstream: with two on "AB", `ws find AB-3` finds two items and "close AB-3" is a guess.
+// Compared in any case (older data has lowercase prefixes). Archived workstreams count:
+// their IDs are still in logs and notes.
+const prefixKey = (p) => String(p || "").toUpperCase()
+export const prefixHolder = (list, prefix, exceptId) => list.find((w) => w.id !== exceptId && prefixKey(w.prefix) === prefixKey(prefix)) || null
+
+// The prefix a new workstream gets: its id's initials, or when another workstream has
+// those, the initials with more letters of the id's last word ("acme-books" after
+// "apple-bikes": ABO), then with a number (AB2).
+export function freePrefix(id, list, alsoTaken = []) {
+  const base = defaultPrefix(id)
+  const taken = new Set([...list.filter((w) => w.id !== id).map((w) => prefixKey(w.prefix)), ...alsoTaken])
+  if (!taken.has(base)) return base
+  const last = (id.split("-").filter((w) => /[a-z]/i.test(w)).pop() || "").replace(/[^a-z0-9]/gi, "").toUpperCase()
+  for (let n = 2; n <= last.length; n++) {
+    const p = base + last.slice(1, n)
+    if (!taken.has(p)) return p
+  }
+  for (let n = 2; ; n++) if (!taken.has(`${base}${n}`)) return `${base}${n}`
+}
+
+// Prefixes more than one workstream uses, each with the ids that share it.
+export function prefixClashes(list) {
+  const by = new Map()
+  for (const w of list) by.set(prefixKey(w.prefix), [...(by.get(prefixKey(w.prefix)) || []), w.id])
+  return [...by].filter(([, ids]) => ids.length > 1).map(([prefix, ids]) => ({ prefix, ids: ids.sort() })).sort((a, b) => a.prefix.localeCompare(b.prefix))
+}
+// Prefixes still in other workstreams' item IDs though no longer their setting: after
+// `ws set <id> prefix=…` the old items keep their IDs, so the old prefix is not free.
+async function oldPrefixes(list, exceptId) {
+  const by = new Map()
+  for (const w of list) {
+    if (w.id === exceptId) continue
+    let items = []
+    try { items = (await readOpen(w.id)).items } catch { continue }
+    for (const i of items) { const p = prefixKey(String(i.id).split("-")[0]); if (p && p !== prefixKey(w.prefix) && !by.has(p)) by.set(p, w.id) }
+  }
+  return by
+}
+const prefixInOldIds = (prefix, id) => new Error(`prefix ${prefix} is still in ${id}'s item IDs (${prefix}-1 …) from before its prefix was changed, so an ID would name two items. Pick another`)
+const prefixTaken = (prefix, holder) => new Error(`prefix ${prefix} is ${holder.id}'s: its items are ${prefixKey(holder.prefix)}-1, ${prefixKey(holder.prefix)}-2 …, so an ID would name two items. Pick another`)
+
 // ---------------------------------------------------------------- workstreams
 
 // One unreadable workstream (a hand-edit that broke the YAML, a bad `ws set`, a stray
@@ -321,9 +364,19 @@ export async function createWorkstream(id, fields) {
   if (!isId(id)) throw new Error("id must be kebab-case")
   const dir = wsDir(id)
   if (await exists(dir)) throw new Error(`${id} already exists`)
+  const others = await listWorkstreams({ logs: false })
   if (fields?.prefix !== undefined) {
     fields = { ...fields, prefix: String(fields.prefix).toUpperCase() }
     if (!PREFIX_RE.test(fields.prefix)) throw new Error("prefix must be letters and digits, starting with a letter (e.g. AB)")
+    const holder = prefixHolder(others, fields.prefix, id)
+    if (holder) throw prefixTaken(fields.prefix, holder)
+    const old = (await oldPrefixes(others, id)).get(fields.prefix)
+    if (old) throw prefixInOldIds(fields.prefix, old)
+  } else {
+    // The id's initials unless another workstream has them; only a prefix that differs
+    // from the initials needs writing down.
+    const free = freePrefix(id, others, [...(await oldPrefixes(others, id)).keys()])
+    if (free !== defaultPrefix(id)) fields = { ...fields, prefix: free }
   }
   for (const k of ["title", "waiting_on", "group"]) if (fields?.[k] !== undefined) fields = { ...fields, [k]: oneLine(fields[k]) }
   // The folder itself is the reservation: of two creators, only one mkdir succeeds, so the
@@ -347,6 +400,17 @@ export async function createWorkstream(id, fields) {
 export async function updateWorkstream(id, patch) {
   assertId(id)
   const file = path.join(wsDir(id), "WORKSTREAM.md")
+  // A prefix another workstream uses is refused, but only as a change: a workstream that
+  // already shares one (from before this rule) can still be saved with it.
+  if (typeof patch !== "function" && patch.prefix !== undefined && PREFIX_RE.test(String(patch.prefix).toUpperCase())) {
+    const list = await listWorkstreams({ logs: false })
+    const mine = list.find((w) => w.id === id)
+    const holder = prefixHolder(list, patch.prefix, id)
+    const changing = !mine || mine.prefix.toUpperCase() !== String(patch.prefix).toUpperCase()
+    if (holder && changing) throw prefixTaken(String(patch.prefix).toUpperCase(), holder)
+    const old = changing ? (await oldPrefixes(list, id)).get(String(patch.prefix).toUpperCase()) : null
+    if (old) throw prefixInOldIds(String(patch.prefix).toUpperCase(), old)
+  }
   return withLock(file, async () => {
     const raw = await readText(file)
     if (raw === null) throw new Error(`No workstream "${id}"`)
@@ -374,11 +438,28 @@ export async function updateWorkstream(id, patch) {
 export const TRASH_DIR = path.join(ROOT, ".trash")
 export const STATUSES = ["active", "waiting", "parked", "done", "archived"]
 
+// Open items of a workstream that lists nowhere by default: `ws ls`, `ws waiting` and the
+// start note show active and waiting ones only (parked with --all), so work left open in a
+// done or archived workstream is out of sight. Empty for any other status. Whatever changes
+// a status (the CLI, the MCP tool, the board) shows this afterwards.
+export const HIDDEN_STATUSES = ["done", "archived"]
+export async function openLeft(id) {
+  const ws = await getWorkstream(id, { logs: false })
+  if (!HIDDEN_STATUSES.includes(ws.status)) return { status: ws.status, open: [] }
+  return { status: ws.status, open: (await readOpen(id)).items.filter((i) => !i.done).map((i) => ({ id: i.id, text: i.text, waiting: i.waiting })) }
+}
+// The same, as a sentence ("" when nothing is left open).
+export function openLeftNote(id, { status, open }) {
+  if (!open.length) return ""
+  const ids = open.length > 6 ? `${open.slice(0, 5).map((i) => i.id).join(", ")} and ${open.length - 5} more` : open.map((i) => i.id).join(", ")
+  return `${id} is ${status} with ${open.length} open item${open.length === 1 ? "" : "s"} (${ids}). ${open.length === 1 ? "It no longer shows" : "They no longer show"} in ws ls or ws waiting: close ${open.length === 1 ? "it" : "them"}, or move ${open.length === 1 ? "it" : "each"} to the workstream that carries on (ws item move ${id} <ITEM> <to>).`
+}
+
 export async function archiveWorkstream(id) {
   const ws = await getWorkstream(id)
   if (ws.status === "archived") throw new Error(`${id} is already archived`)
   await updateWorkstream(id, { status: "archived", archived_from: ws.status, archived_at: new Date().toISOString() })
-  return { from: ws.status }
+  return { from: ws.status, ...(await openLeft(id)) }
 }
 
 export async function unarchiveWorkstream(id) {

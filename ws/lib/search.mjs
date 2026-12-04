@@ -140,9 +140,11 @@ export async function search(query, { ws, kinds, current = false, limit = 50 } =
 // leads, so a closed item or superseded decision can't be read as current.
 export function formatResult(r) {
   const day = r.date ? String(r.date).slice(0, 10) : ""
+  const moved = r.kind === "item" && /^\d{4}-\d{2}-\d{2}, moved to (\S+) as (\S+)$/.exec(String(r.closed || ""))
   const tag = {
     workstream: `[workstream, ${r.state}]`,
-    item: r.state === "closed" ? `[closed item${r.date ? ` ${r.date}` : ""}]` : `[open item${r.waiting ? `, waiting on ${r.waiting}` : ""}]`,
+    // An item that `ws item move` took elsewhere says where, so the old ID leads to the new one.
+    item: r.state === "closed" ? (moved ? `[item moved to ${moved[1]} as ${moved[2]}${r.date ? ` ${r.date}` : ""}]` : `[closed item${r.date ? ` ${r.date}` : ""}]`) : `[open item${r.waiting ? `, waiting on ${r.waiting}` : ""}]`,
     decision: r.state === "superseded" ? `[superseded decision${r.superseded_by ? ` → ${r.superseded_by}` : ""}]` : `[decision${day ? ` ${day}` : ""}]`,
     log: `[session ${day}${r.tool ? ` ${r.tool}` : ""}]`,
     inbox: `[inbox session ${day}${r.tool ? ` ${r.tool}` : ""}]`,

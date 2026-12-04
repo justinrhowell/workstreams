@@ -19,7 +19,7 @@ import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
 import * as groups from "../lib/groups.mjs"
-import { mergeWorkstream, describeMerge } from "../lib/combine.mjs"
+import { mergeWorkstream, describeMerge, moveItem } from "../lib/combine.mjs"
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
@@ -58,19 +58,29 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws item add <id> "text" [--waiting WHO]
   ws item close <id> <ITEM> [--session S] [--note N]
   ws item edit <id> <ITEM> [--text T] [--waiting WHO]
+  ws item move <id> <ITEM> <to> [--across-shares]
+                                   move one item to another workstream (new ID there; the old one still finds it)
   ws item dates [<id>]             date items added before ws recorded dates, from the session logs that added them
   ws waiting [WHO] [--me] [--all] [--json]
                                    open items that wait on someone, by person, oldest first (--me: on you; --all adds parked)
   ws decide <id> "decision" [--why W] [--rejected "A; B"] [--evidence E] [--supersedes ID]
   ws decisions <id> [--all]        settled choices (--all includes superseded)
   ws log <id> "summary" [--tool T] [--session S] [--closed A-1,A-2] [--added A-3]
-  ws doctor [id]                   check every pointer resolves; flag dead paths inside sources
+  ws doctor [id]                   check every pointer resolves; flag dead paths inside sources, shared item prefixes,
+                                   folders that contain other workstreams', and open items in done or archived workstreams
+  ws doctor --overlap [--json]     only what overlaps: shared folders and prefixes, hidden open items, no group
   ws mirror <id> [file] [--force]  opt in: keep a generated open-items block in a project doc
   ws inbox                         sessions that ended outside any workstream
   ws inbox assign <n> <id> ["summary"] | ws inbox new <n> <id> | ws inbox ignore <n> [--cwd] | ws inbox clear
   ws inbox relink [--dry-run]      file rows whose session logged its notes to one workstream under that workstream
+  ws refile <session> <id|inbox> [--from ID] [--dry-run] [--across-shares]
+                                   move a session filed under the wrong workstream to the right one, or back to the inbox
+  ws refile --relink [--dry-run] [--include-older]
+                                   refile every session its folder filed that logged its notes to one other workstream;
+                                   sessions from before 0.7 (how they were filed isn't recorded) only with --include-older
   ws review                        model-drafted proposals for sessions that ended without notes
   ws review show <n> | accept <n> [--no-close] [--no-add] [--no-decide] [--no-summary] [--confirm ID,…] [--confirm-decision K,…] | reject <n>
+  ws review move <n> <id|inbox>    the session isn't that workstream's: refile it (its draft is dropped, a new one is drafted there)
   ws summarize --drain             process the summary queue now (needs llm.url in config.json)
   ws summarize --requeue           retry jobs that failed 5 times (bad model output)
   ws summarize <id> --session S    queue one linked session for a proposal
@@ -96,12 +106,13 @@ const { values: opt, positionals: args } = parseArgs({
     resume: { type: "boolean" }, title: { type: "string" }, cwd: { type: "string" },
     group: { type: "string" }, prefix: { type: "string" }, waiting: { type: "string" },
     session: { type: "string" }, force: { type: "boolean" }, drain: { type: "boolean" }, quiet: { type: "boolean" },
-    port: { type: "string" }, install: { type: "boolean" }, uninstall: { type: "boolean" }, rebuild: { type: "boolean" }, status: { type: "boolean" }, dev: { type: "boolean" }, yes: { type: "boolean", short: "y" }, runs: { type: "string" }, case: { type: "string" }, "confirm-decision": { type: "string" }, "no-decide": { type: "boolean" }, why: { type: "string" }, rejected: { type: "string" }, evidence: { type: "string" }, supersedes: { type: "string" }, requeue: { type: "boolean" }, confirm: { type: "string" }, "no-open": { type: "boolean" }, "no-close": { type: "boolean" }, "no-add": { type: "boolean" }, "no-summary": { type: "boolean" }, days: { type: "string" }, note: { type: "string" }, text: { type: "string" },
+    port: { type: "string" }, install: { type: "boolean" }, uninstall: { type: "boolean" }, rebuild: { type: "boolean" }, status: { type: "boolean" }, dev: { type: "boolean" }, yes: { type: "boolean", short: "y" }, runs: { type: "string" }, case: { type: "string" }, "confirm-decision": { type: "string" }, "no-decide": { type: "boolean" }, why: { type: "string" }, rejected: { type: "string" }, evidence: { type: "string" }, supersedes: { type: "string" }, requeue: { type: "boolean" }, confirm: { type: "string" }, "no-open": { type: "boolean" }, "no-close": { type: "boolean" }, "no-add": { type: "boolean" }, add: { type: "boolean" }, "no-summary": { type: "boolean" }, days: { type: "string" }, note: { type: "string" }, text: { type: "string" },
     closed: { type: "string" }, added: { type: "string" }, ws: { type: "string" }, kind: { type: "string" }, current: { type: "boolean" }, limit: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
     ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
     procedure: { type: "string" },
+    overlap: { type: "boolean" }, from: { type: "string" }, relink: { type: "boolean" }, "include-older": { type: "boolean" },
   },
 })
 
@@ -170,11 +181,23 @@ async function cmdLs(statuses = []) {
     const hidden = all.filter(inScope).length
     const what = group !== undefined ? ` in group "${group}"` : opt.ungrouped ? " without a group" : ""
     if (group !== undefined && !hidden) return console.log(`No group "${group}". See: ws groups`)
-    return console.log(`No ${statuses.length ? statuses.join(" or ") : "active or waiting"} workstreams${what}.${hidden && !statuses.length && !opt.all ? ` ${hidden} parked, done or archived: add --all` : ""}`)
+    let left = 0
+    if (hidden && !statuses.length && !opt.all) for (const w of all.filter(inScope)) left += await openOf(w)
+    return console.log(`No ${statuses.length ? statuses.join(" or ") : "active or waiting"} workstreams${what}.${hidden && !statuses.length && !opt.all ? ` ${hidden} parked, done or archived${left ? `, with ${left} open item${left === 1 ? "" : "s"}` : ""}: add --all` : ""}`)
   }
   for (const [n, g] of (grouped ? sections : [{ workstreams: shown }]).entries()) {
     if (grouped) console.log(`${n ? "\n" : ""}${bold(g.name || "(no group)")}  ${dim(String(g.workstreams.length))}`)
     for (const w of g.workstreams) console.log(lsRow(w, await openOf(w)))
+  }
+  // Open items in workstreams this listing leaves out would otherwise be out of sight.
+  if (!statuses.length && !opt.all) {
+    const hidden = []
+    for (const w of all.filter((w) => inScope(w) && !inStatus(w))) { const n = await openOf(w); if (n) hidden.push({ status: w.status, n }) }
+    if (hidden.length) {
+      const by = store.STATUSES.map((st) => [st, hidden.filter((h) => h.status === st)]).filter(([, hs]) => hs.length)
+        .map(([st, hs]) => `${hs.reduce((a, h) => a + h.n, 0)} in ${hs.length} ${st}`).join(", ")
+      console.log(dim(`\nNot listed: ${hidden.reduce((a, h) => a + h.n, 0)} open item${hidden.reduce((a, h) => a + h.n, 0) === 1 ? "" : "s"} (${by}). ws ls --all`))
+    }
   }
   const c = await counts()
   if (c) console.log(`\n${c}`)
@@ -232,7 +255,7 @@ async function cmdShow(id) {
   }
   if (w.logs.length) {
     console.log(`\n${bold("Recent sessions")}`)
-    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.summary.split("\n")[0]}`)
+    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.summary.split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
   }
 }
 
@@ -441,6 +464,15 @@ async function cmdNew(id) {
     prefix: opt.prefix, tool: opt.tool,
   })
   console.log(`Created ${store.tildify(w.file)}\nAdd sources/procedure/vars there, then: ws prompt ${id}`)
+  if (!opt.prefix && w.prefix !== store.defaultPrefix(id)) console.log(dim(`Its items are ${w.prefix}-1, ${w.prefix}-2 …: ${store.defaultPrefix(id)} is another workstream's prefix. (--prefix picks one yourself.)`))
+  await folderNote(w.id)
+}
+
+// A folder that contains other workstreams' folders gathers their sessions: say so when it is set.
+async function folderNote(id) {
+  const list = await store.listWorkstreams({ logs: false })
+  const note = capture.broadFolderNote(list, list.find((w) => w.id === id))
+  if (note) console.log(`\nNote: ${note}`)
 }
 
 // Keys whose values are lists or maps, or that ws manages: a key=value string would
@@ -466,6 +498,8 @@ async function cmdSet(id, pairs) {
   if (patch.group?.trim()) patch.group = groups.canonicalGroup(patch.group, await store.listWorkstreams({ logs: false }))
   await store.updateWorkstream(need(id, "<id>"), patch)
   console.log(`Updated ${id}: ${Object.keys(patch).join(", ")}`)
+  if (patch.cwd) await folderNote(id)
+  if (patch.status) { const note = store.openLeftNote(id, await store.openLeft(id)); if (note) console.log(`\nNote: ${note}`) }
 }
 
 async function cmdItem(sub, id, rest) {
@@ -481,9 +515,22 @@ async function cmdItem(sub, id, rest) {
   } else if (sub === "edit") {
     const i = await store.editItem(id, need(rest[0], "<ITEM>"), { text: opt.text, waiting: opt.waiting })
     console.log(`Updated ${i.id}: ${i.text}${i.waiting ? ` @${i.waiting}` : ""}`)
+  } else if (sub === "move") {
+    // An option this command doesn't have must not be dropped silently: with --dry-run that would move the item.
+    if (opt["dry-run"]) die("ws item move has no --dry-run: it moves one item, and says where it went")
+    const r = await moveItem(id, need(rest[0], "<ITEM>"), need(rest[1], "<to>"), { acrossShares: !!opt["across-shares"] })
+    console.log(describeMove(r))
   } else if (!sub || sub === "ls") {
     for (const i of (await store.readOpen(id)).items.filter((i) => !i.done)) console.log(`${i.id}\t${i.text}`)
   } else die(`unknown: ws item ${sub}`)
+}
+
+function describeMove(r) {
+  return [
+    r.joined ? `${r.from.id} is the same as ${r.to.id}, already open in ${r.to.ws}: kept once there, and closed in ${r.from.ws} as moved.` : `Moved ${r.from.id} to ${r.to.ws} as ${r.to.id}: ${r.text}`,
+    r.alike ? `It looks like ${r.alike.like}, already open there (${r.alike.likeText}). Both stay open: if they are one task, close one.` : "",
+    !r.done && !["active", "waiting"].includes(r.status) ? `${r.to.ws} is ${r.status}, so the item won't show in ws ls or ws waiting until it is active again.` : "",
+  ].filter(Boolean).join("\n")
 }
 
 // Items from before dates were recorded: dated from the session log that added each one.
@@ -550,17 +597,60 @@ async function cmdLog(id, rest) {
   console.log(`Logged ${store.tildify(file)}`)
 }
 
+// What overlaps between workstreams, for a look at whether some should be merged, moved or
+// regrouped: the inputs of a consolidation review in one call. Findings, never failures.
+async function overlapReport(list) {
+  const open = new Map()
+  for (const w of list) open.set(w.id, (await store.readOpen(w.id)).items.filter((i) => !i.done).length)
+  const live = list.filter((w) => w.status !== "archived")
+  const sameFolder = new Map()
+  for (const w of live) if (w.cwd && path.isAbsolute(w.cwd)) sameFolder.set(capture.canon(w.cwd), [...(sameFolder.get(capture.canon(w.cwd)) || []), w.id])
+  return {
+    same_folder: [...sameFolder].filter(([, ids]) => ids.length > 1).map(([folder, ids]) => ({ folder: store.tildify(folder), workstreams: ids.sort() })),
+    // `shared`: another live workstream has the very same folder, so neither takes sessions by folder.
+    folder_contains: live.map((w) => { const f = capture.foldersInside(list, w); return { id: w.id, status: w.status, folder: w.cwd ? store.tildify(w.cwd) : "", contains: f.inside, shared: f.same.some((id) => ["active", "waiting"].includes(list.find((x) => x.id === id)?.status)) } }).filter((x) => x.contains.length),
+    shared_prefix: store.prefixClashes(list).map((c) => ({ prefix: c.prefix, workstreams: c.ids })),
+    hidden_open: list.filter((w) => store.HIDDEN_STATUSES.includes(w.status) && open.get(w.id)).map((w) => ({ id: w.id, status: w.status, open: open.get(w.id) })),
+    no_group: list.filter((w) => ["active", "waiting"].includes(w.status) && !w.group).map((w) => w.id).sort(),
+  }
+}
+
+async function cmdOverlap() {
+  const broken = []
+  const list = await store.listWorkstreams({ broken, logs: false })
+  reportBroken(broken)
+  const r = await overlapReport(list)
+  if (opt.json) return console.log(JSON.stringify(r, null, 2))
+  const section = (title, rows, hint) => { if (rows.length) console.log(`${bold(title)}${hint ? dim(`  ${hint}`) : ""}\n${rows.map((x) => `  ${x}`).join("\n")}\n`) }
+  section("Same folder", r.same_folder.map((x) => `${x.folder}: ${x.workstreams.join(", ")}`), "sessions started there file under none of them unless they log to one")
+  section("Folder contains other workstreams' folders", r.folder_contains.map((x) => `${x.id} [${x.status}]${x.shared ? " (shares its folder, so takes none by folder)" : ""} ${x.folder}: ${x.contains.join(", ")}`), "while active, it takes every session beneath that no deeper workstream holds")
+  section("Shared item prefix", r.shared_prefix.map((x) => `${x.prefix}: ${x.workstreams.join(", ")}`), "an ID names two items; change one with ws set <id> prefix=…")
+  section("Open items out of sight", r.hidden_open.map((x) => `${x.id} [${x.status}]: ${x.open} open`), "close them or move them: ws item move")
+  section("No group", r.no_group.length ? [r.no_group.join(", ")] : [], "ws group set <group> <id…>")
+  if (!Object.values(r).some((v) => v.length)) console.log("Nothing overlaps.")
+}
+
 async function cmdDoctor(id) {
+  if (opt.overlap) return cmdOverlap()
   const broken = []
   const all = id ? [await store.getWorkstream(id)] : await store.listWorkstreams({ broken })
   let bad = broken.length
   for (const b of broken) console.log(`✗ ${b.id}\n    error: ${b.error}`)
+  // Checked against every workstream, also when one id was asked for.
+  const everyone = id ? await store.listWorkstreams({ logs: false }) : all
+  const clashes = store.prefixClashes(everyone)
   for (const w of all) {
     const problems = await checkSources(w)
     const warnings = []
     for (const s of w.sources) {
       try { for (const p of await stalePathsIn(s.path)) warnings.push(`${path.basename(s.path)} mentions a path that doesn't exist: ${p}`) } catch {}
     }
+    // Never errors: each is something to look at, and none stops a resume prompt.
+    const clash = clashes.find((c) => c.ids.includes(w.id))
+    if (clash) warnings.push(`item prefix ${clash.prefix} is also ${clash.ids.filter((x) => x !== w.id).join(", ")}'s, so an ID like ${clash.prefix}-1 can name two items (ws set ${w.id} prefix=… gives new items their own)`)
+    if (["active", "waiting"].includes(w.status)) { const note = capture.broadFolderNote(everyone, w); if (note) warnings.push(note) }
+    const left = store.openLeftNote(w.id, await store.openLeft(w.id))
+    if (left) warnings.push(left)
     if (problems.length) bad++
     console.log(`${problems.length ? "✗" : "✓"} ${w.id}`)
     for (const p of problems) console.log(`    error: ${p}`)
@@ -592,6 +682,7 @@ async function cmdInbox(sub, a, b, rest) {
     const r = pickRow(a)
     await store.createWorkstream(need(b, "<id>"), { title: opt.title || r.title || b, cwd: r.cwd, group: await newGroup(), prefix: opt.prefix, tool: r.tool })
     console.log(`Created ${b}; ` + `linked: ${store.tildify(await capture.assignInbox(r, b))}`)
+    await folderNote(b) // the row's folder is wherever that session happened to start
   } else if (sub === "ignore") {
     const r = pickRow(a)
     await capture.ignoreInbox(r, { cwd: opt.cwd !== undefined })
@@ -604,6 +695,43 @@ async function cmdInbox(sub, a, b, rest) {
     for (const r of rows) await capture.ignoreInbox(r)
     console.log(`Cleared ${rows.length}.`)
   } else die(`unknown: ws inbox ${sub}`)
+}
+
+const draftLines = (d, dry) => [
+  `  its draft against that workstream's items ${dry ? "would be" : "was"} dropped: ${d.summary.split("\n")[0]}`,
+  ...d.add.map((a) => `    follow-up it proposed: ${a}`),
+  ...(d.close.length ? [`    closes it proposed there (not applied): ${d.close.join(", ")}`] : []),
+  ...d.decide.map((x) => `    decision it proposed: ${x}`),
+]
+function describeRefile(r, dry) {
+  if (r.error) return `✗ ${store.sessionTag(r.session)} "${r.title || "untitled"}" (${r.from} → ${r.to}): ${r.error}`
+  const head = `${dry ? "would refile" : "Refiled"} ${store.sessionTag(r.session)} "${r.title || "untitled"}": ${r.from} → ${bold(r.to)}${r.unrecorded ? " *" : ""}`
+  const how = r.action === "inbox" ? "  back in the inbox (ws inbox)"
+    : r.action === "adopted" ? `  its own note there becomes its entry${r.file ? `: ${store.tildify(r.file)}` : ""}`
+    : `  its log moves over${r.file && !dry ? `: ${store.tildify(r.file)}` : ""}${r.queued ? "; a summary is queued against that workstream" : ""}`
+  return [head, how, ...(r.queueError ? [`  a new summary could not be queued (${r.queueError}): ws summarize --drain after fixing it`] : []), ...(r.draft ? draftLines(r.draft, dry) : []), ...(r.listed.length ? [`  its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws item move moves one)`] : [])].join("\n")
+}
+
+async function cmdRefile(session, to) {
+  const dry = !!opt["dry-run"]
+  if (opt.relink) {
+    const older = !!opt["include-older"]
+    const moved = await capture.relinkFiled({ dryRun: dry, includeOlder: older })
+    // Before 0.7 a log didn't say how its session was filed: it may have been started for that
+    // workstream, or put there by hand. Those are shown, and moved only with --include-older.
+    const waits = (r) => r.unrecorded && !older && !r.error
+    for (const r of moved) console.log(describeRefile(r, dry || waits(r)))
+    if (!moved.length) return console.log("No session its folder filed logged its notes to one other workstream.")
+    const failed = moved.filter((r) => r.error).length, left = moved.filter(waits).length
+    const n = moved.length - failed - left
+    console.log(dim(`\n${n} session(s)${dry ? " would move; run without --dry-run to refile them" : " refiled"}${failed ? `; ${failed} failed (✗ above)` : ""}.`))
+    if (left) console.log(dim(`* ${left} ${dry ? "would stay" : "left"} where ${left === 1 ? "it is" : "they are"}: filed before ws 0.7, which didn't record how, so ${left === 1 ? "it" : "one"} may have been started for its workstream (ws go <id>) or assigned there by hand. ws refile <session> <id> moves one; ws refile --relink --include-older moves all of them.`))
+    else if (older && moved.some((r) => r.unrecorded && !r.error)) console.log(dim(`* filed before ws 0.7, which didn't record how${dry ? "" : ": ws refile <session> <id> --from <id> puts one back"}.`))
+    if (failed) process.exitCode = 1
+    return
+  }
+  const r = await capture.refileSession(need(session, "<session>"), need(to, "<id|inbox>"), { from: typeof opt.from === "string" ? opt.from : undefined, dryRun: dry, acrossShares: !!opt["across-shares"] })
+  console.log(describeRefile(r, dry))
 }
 
 async function cmdMirror(id, file) {
@@ -637,6 +765,8 @@ async function cmdArchive(id, un) {
   if (un) { const r = await store.unarchiveWorkstream(need(id, "<id>")); return console.log(`Unarchived ${id} (status: ${r.to})`) }
   const r = await store.archiveWorkstream(need(id, "<id>"))
   console.log(`Archived ${id} (was ${r.from}). Hidden from the board, picker and session matching; \`ws unarchive ${id}\` brings it back.`)
+  const note = store.openLeftNote(id, r)
+  if (note) console.log(`\nNote: ${note}`)
 }
 
 // Shows what would move first; nothing changes until it is confirmed (--yes, or "y" at the prompt).
@@ -729,16 +859,18 @@ async function cmdSummarize(id) {
   console.log(`Queued. Run: ws summarize --drain`)
 }
 
-async function cmdReview(sub, n) {
+async function cmdReview(sub, n, to) {
   const broken = []
   const props = await summarize.listProposals(undefined, { broken })
   reportBroken(broken)
   const pick = () => props[Number(need(n, "<n>")) - 1] || die(`No proposal ${n}. Run \`ws review\`.`)
   if (!sub || sub === "ls") {
     if (!props.length) return console.log("Nothing to review.")
+    const list = props.some((p) => p.off_topic) ? await store.listWorkstreams() : []
     props.forEach((raw, i) => { const p = { ...raw, ...summarize.reviewCloses(raw) }; console.log(
       `${String(i + 1).padStart(3)}. ${bold(p.ws)} ${dim(`${String(p.created).slice(0, 10)} ${p.tool} ${store.sessionTag(p.session)}`)}\n` +
       `     ${p.summary.split("\n")[0]}\n` +
+      (p.off_topic ? `     off-topic: this session doesn't look like ${p.ws}'s work.${offTopicHint(list, p)}  → ws review move ${i + 1} <id|inbox>\n` : "") +
       (p.close || []).map((c) => `     close ${c.id}${c.item ? ` ${c.item}` : ""}  ${dim(c.evidence)}`).join("\n") + ((p.close || []).length ? "\n" : "") +
       (p.add || []).map((a) => `     add   ${a.text}${a.waiting ? dim(`  @${a.waiting}`) : ""}`).join("\n") + ((p.add || []).length ? "\n" : "") +
       (p.unverified || []).map((u) => dim(`     unverified close ${u.id} (${u.failed}): ${u.evidence}  → add --confirm ${u.id}`)).join("\n") + ((p.unverified || []).length ? "\n" : "") +
@@ -746,18 +878,31 @@ async function cmdReview(sub, n) {
         ? dim(`     unverified decision [${k}] (${d.unverified}): ${d.text}  → add --confirm-decision ${k}`)
         : `     decide ${d.text}${d.why ? dim(`  — ${d.why}`) : ""}`).join("\n"),
     ) })
-    console.log(dim(`\nws review accept <n> [--no-close] [--no-add] [--no-summary] | reject <n>`))
+    console.log(dim(`\nws review accept <n> [--no-close] [--no-add] [--no-summary] | reject <n> | move <n> <id|inbox>`))
   } else if (sub === "show") {
     const p = pick(); console.log(JSON.stringify({ ...p, file: store.tildify(p.file) }, null, 2))
   } else if (sub === "accept") {
     const p = pick()
     const confirm = opt.confirm ? String(opt.confirm).split(",").map((x) => x.trim().toUpperCase()) : []
     const confirmDecisions = opt["confirm-decision"] ? String(opt["confirm-decision"]).split(",").map((x) => Number(x.trim())) : []
-    const r = await summarize.acceptProposal(p, { close: !opt["no-close"], add: !opt["no-add"], summary: !opt["no-summary"], unverified: confirm, decide: !opt["no-decide"], confirmDecisions })
+    // An off-topic session's follow-ups belong to some other workstream: added only when asked for (--add).
+    const r = await summarize.acceptProposal(p, { close: !opt["no-close"], add: p.off_topic ? !!opt.add : !opt["no-add"], summary: !opt["no-summary"], unverified: confirm, decide: !opt["no-decide"], confirmDecisions })
     console.log(`Applied to ${p.ws}: closed ${r.closed.join(", ") || "none"}; added ${r.added.join(", ") || "none"}; decided ${r.decided.join(", ") || "none"}` + (r.skipped.length ? `\nSkipped: ${r.skipped.join("; ")}` : ""))
+    if (p.off_topic && !opt.add && (p.add || []).length) console.log(dim(`Its ${p.add.length} follow-up(s) were not added: the session looks like another workstream's work (--add adds them here; ws review move refiles it).`))
   } else if (sub === "reject") {
     const p = pick(); await summarize.rejectProposal(p, { fingerprint: summarize.proposalFingerprint(p) }); console.log(`Rejected proposal for ${p.ws}.`)
+  } else if (sub === "move") {
+    const p = pick()
+    console.log(describeRefile(await capture.refileSession(p.session, need(to, "<id|inbox>"), { from: p.ws, acrossShares: !!opt["across-shares"] }), false))
   } else die(`unknown: ws review ${sub}`)
+}
+
+// Where an off-topic session might belong instead, from its log entry (folder, title, files).
+function offTopicHint(list, p) {
+  const l = list.find((w) => w.id === p.ws)?.logs.findLast((x) => x.session === p.session)
+  if (!l) return ""
+  const ids = capture.suggest(list.filter((w) => w.id !== p.ws), { cwd: store.expand(l.cwd || ""), title: l.title, files: (l.files_touched || []).map(store.expand) })
+  return ids.length ? ` Perhaps: ${ids.join(", ")}.` : ""
 }
 
 // ------------------------------------------------------------------ board service
@@ -1037,6 +1182,7 @@ const ONLY = {
   merge: ["yes", "dry-run", "across-shares", "json", "help"],
   procedures: ["json", "help"],
   procedure: ["json", "help"],
+  refile: ["from", "relink", "include-older", "dry-run", "across-shares", "help"],
 }
 
 async function cmdSync() {
@@ -1153,7 +1299,8 @@ try {
   else if (cmd === "log") await cmdLog(rest[0], rest.slice(1))
   else if (cmd === "doctor") await cmdDoctor(rest[0])
   else if (cmd === "board") await cmdBoard()
-  else if (cmd === "review") await cmdReview(rest[0], rest[1])
+  else if (cmd === "review") await cmdReview(rest[0], rest[1], rest[2])
+  else if (cmd === "refile") await cmdRefile(rest[0], rest[1])
   else if (cmd === "summarize") await cmdSummarize(rest[0])
   else if (cmd === "eval") await cmdEval()
   else if (cmd === "merge") await cmdMerge(rest[0], rest[1])

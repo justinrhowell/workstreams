@@ -1,6 +1,6 @@
 {
   "name": "ws-cli",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Workstream state for Claude Code, Codex and Gemini CLI: save status, recall a resume prompt.",

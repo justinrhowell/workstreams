@@ -33,7 +33,7 @@ ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
 ```
 
-Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session started somewhere else (a folder several projects share, your home folder) is filed under the workstream it logged its notes to. The rest go to `ws inbox`.
+Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session that logs its notes to one workstream is filed under that one, whichever folder it started in (a folder several projects share, your home folder, another project's folder). The rest go to `ws inbox`.
 
 To find something later, `ws find` searches every workstream's items, decisions and session logs, plus the inbox:
 
@@ -65,9 +65,13 @@ ws group set clients site shop     # put two workstreams in the group "clients" 
 ws ls --ungrouped           # what hasn't been sorted yet
 ws merge shop-old shop --dry-run   # what would move from shop-old into shop
 ws merge shop-old shop --yes
+ws doctor --overlap         # folders inside folders, shared item prefixes, open items in finished workstreams
+ws item move shop S-4 blog  # one item to the workstream it belongs to
+ws refile 3f2a91c0 blog     # one session that was filed under the wrong workstream (ids: ws show shop)
+ws refile --relink --dry-run       # every session that logged its notes to another workstream
 ```
 
-A merge moves the open and closed items, decisions, session logs and summary drafts of the first workstream into the second under new IDs (`ws find` still finds them by the old ones) and puts the first in the trash as it was (`ws trash restore` brings it back). Two open items with the same text are kept once.
+A merge moves the open and closed items, decisions, session logs and summary drafts of the first workstream into the second under new IDs (`ws find` still finds them by the old ones) and puts the first in the trash as it was (`ws trash restore` brings it back). Two open items with the same text are kept once. A moved item gets a new ID in its new workstream and stays findable by the old one. [docs/procedures/consolidate.md](docs/procedures/consolidate.md) is a procedure for the whole review: copy it into `procedures/` in your data folder and run `ws go --procedure consolidate`.
 
 Instructions you reuse across projects go in procedures: one Markdown file each, in the data folder, that any workstream can name and that also runs on its own:
 

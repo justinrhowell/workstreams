@@ -122,7 +122,7 @@ waiting_on: "client: copy for the pricing page"
 cwd: ~/code/acme-site     # sessions under this folder are linked to this workstream
 tool: claude              # default for `ws go`: claude | codex | gemini
 group: clients            # optional: its heading in `ws ls` and its filter on the board (`ws group set`)
-prefix: AS                # item IDs: AS-1, AS-2, decisions AS-D1
+prefix: AS                # item IDs: AS-1, AS-2, decisions AS-D1; ws refuses one another workstream has
 procedure: site-qa        # optional: procedures/site-qa.md
 vars: { env: staging }    # values for {{vars}} in the procedure and input
 input: "Goal for this session:"

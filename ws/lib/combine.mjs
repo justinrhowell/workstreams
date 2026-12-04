@@ -22,11 +22,15 @@
 //
 // One map from old ID to new ID is built first and used for every rewrite. Closed stays
 // closed and superseded stays superseded.
+//
+// `ws item move <id> <ITEM> <to>` (moveItem, below) moves one item the same way, for an
+// item that was filed under the wrong workstream.
 import { promises as fs, existsSync } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import * as store from "./store.mjs"
 import * as summarize from "./summarize.mjs"
+import { matchWorkstream } from "./capture.mjs"
 
 const REC_ID = "[A-Za-z][A-Za-z0-9]*-D?\\d+"
 const FROM_RE = new RegExp(`^from: (${store.ID_RE.source.slice(1, -1)}) (${REC_ID})(?: \\((.+)\\))?$`)
@@ -41,6 +45,9 @@ const lifeOf = (w) => {
   const t = c instanceof Date ? c.getTime() : Date.parse(String(c))
   return Number.isNaN(t) ? store.oneLine(String(c)).replace(/[()]/g, "") : new Date(t).toISOString()
 }
+// Under an item `ws item move` took to another workstream: the closed copy it leaves behind.
+const MOVED_RE = new RegExp(`^moved: (${store.ID_RE.source.slice(1, -1)}) (${REC_ID})$`)
+const movedTo = (item) => (item.extra || []).map((l) => l.match(MOVED_RE)).find(Boolean) || null
 const fromLine = (from, recId) => `from: ${from.id} ${recId}${lifeOf(from) ? ` (${lifeOf(from)})` : ""}`
 const sameText = (a, b) => store.oneLine(a).toLowerCase() === store.oneLine(b).toLowerCase()
 const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.includes(x))]
@@ -65,12 +72,15 @@ export function planItems(from, prefix, src, dst) {
   const items = dst.items.map((i) => ({ ...i, extra: [...(i.extra || [])] }))
   const here = claimed(items, from)
   let next = dst.next
-  const map = new Map(), moved = [], dupes = [], updated = []
+  const map = new Map(), moved = [], dupes = [], updated = [], alike = []
   for (const s of byNumber(src.items)) {
     const was = here.get(key(s.id))
     if (was) {
       // Already here, from an earlier run. What happened to it in <from> since still counts,
       // in one direction only: closed there closes it here, and nothing closed here reopens.
+      // Except the closed copy `ws item move` left in <from> when it brought the item here:
+      // that one is closed because it moved, which says nothing about the work.
+      if (movedTo(s)) { map.set(key(s.id), was.id); continue }
       if (s.done && !was.done) {
         was.done = true
         was.closed = s.closed
@@ -89,11 +99,15 @@ export function planItems(from, prefix, src, dst) {
       continue
     }
     const id = `${prefix}-${next++}`
+    // Worded differently but perhaps the same task as one already open here: both stay
+    // (only a person can tell), and the preview says so.
+    const like = !s.done && dst.items.find((i) => !i.done && summarize.alike(i.text, s.text))
+    if (like) alike.push({ from: s.id, id, like: like.id, text: s.text, likeText: like.text })
     items.push({ ...s, id, extra: [...(s.extra || []), fromLine(from, s.id)] })
     map.set(key(s.id), id)
     moved.push({ from: s.id, id, done: s.done, text: s.text })
   }
-  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated }
+  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated, alike }
 }
 
 export function planDecisions(from, prefix, src, dst) {
@@ -242,8 +256,8 @@ function foldSettings(data, brief, from, at, skipSources = new Set()) {
   if (more.length) { data.sources = [...(data.sources || []), ...more]; changes.push(`${more.length} read-first source${more.length === 1 ? "" : "s"} added`) }
   const theirs = from.brief.trim()
   if (theirs && !brief.includes(theirs)) {
+    changes.push(brief.trim() ? "its brief is added under this one" : "its brief becomes this one's (it had none)")
     brief = `${brief.trim()}${brief.trim() ? "\n\n" : ""}Merged from ${from.id} (${from.title}):\n\n${theirs}`
-    changes.push("its brief is added under this one")
   }
   // Where <from> (and anything merged into it earlier) went, so its id still leads here.
   const earlier = Array.isArray(from.data.merged_from) ? from.data.merged_from.filter((m) => m && store.isId(m.id)) : []
@@ -298,7 +312,16 @@ export async function planMerge(fromId, intoId, { acrossShares = false } = {}) {
   const warnings = []
   const openMoving = items.moved.filter((i) => !i.done).length
   if (openMoving && !["active", "waiting"].includes(into.status)) warnings.push(`${intoId} is ${into.status}: the ${openMoving} open item${openMoving === 1 ? "" : "s"} moving into it won't show in ws ls or ws waiting until it is active again (ws set ${intoId} status=active).`)
-  if (from.cwd && into.cwd && from.cwd !== into.cwd) warnings.push(`Sessions in ${store.tildify(from.cwd)} were filed under ${fromId}. ${intoId} keeps its own folder (${store.tildify(into.cwd)}), so new sessions there are no longer filed under it (they go to the inbox, or to a workstream whose folder contains that one) unless they log to ${intoId}; to move it: ws set ${intoId} cwd=${store.tildify(from.cwd)}`)
+  // Where a session started in <from>'s folder is filed once <from> is gone. When <into>'s
+  // own folder takes it (it contains that folder and no other workstream sits between),
+  // nothing needs changing, and moving <into>'s folder there would only narrow it.
+  if (from.cwd && into.cwd && from.cwd !== into.cwd) {
+    const after = matchWorkstream((await store.listWorkstreams({ logs: false })).filter((w) => w.id !== fromId), from.cwd)
+    if (after.link !== intoId) warnings.push(`Sessions in ${store.tildify(from.cwd)} were filed under ${fromId}. ${intoId} keeps its own folder (${store.tildify(into.cwd)}), so new sessions there are no longer filed under it (they go to ${after.link ? `${after.link}, whose folder contains that one` : "the inbox"}) unless they log to ${intoId}; to move it: ws set ${intoId} cwd=${store.tildify(from.cwd)}`)
+  }
+  // <into> had no brief of its own: what it has now describes <from> alone.
+  if (!into.brief.trim() && from.brief.trim()) warnings.push(`${intoId} had no brief, so its brief is now ${fromId}'s alone and reads as if that were the whole workstream. Rewrite it to cover both: it is the text under the front matter in ${store.tildify(into.file)}`)
+  if (items.alike.length) warnings.push(`${items.alike.length === 1 ? "An open item" : `${items.alike.length} open items`} moving in look${items.alike.length === 1 ? "s" : ""} like one ${intoId} already has open (listed above). Both stay open: if they are one task, close one (ws item close ${intoId} <ITEM> --note "same as …").`)
   if (from.data.mirror) warnings.push(`${fromId} kept a generated open-items block in ${from.data.mirror}. It will no longer be updated: delete that block, and run \`ws mirror ${intoId} ${from.data.mirror}\` if ${intoId} should have one there.`)
   if (lost.length) warnings.push(`${lost.length === 1 ? "A read-first source" : `${lost.length} read-first sources`} of ${fromId} can't be found and ${lost.length === 1 ? "is" : "are"} not added to ${intoId}: ${lost.join(", ")}`)
   if (from.procedure && from.procedure !== into.procedure) warnings.push(`${fromId} used the procedure "${from.procedure}"; ${intoId} keeps ${into.procedure ? `"${into.procedure}"` : "none"}.`)
@@ -312,6 +335,7 @@ export async function planMerge(fromId, intoId, { acrossShares = false } = {}) {
     into: { id: into.id, title: into.title, status: into.status },
     items: items.moved, decisions: decisions.moved,
     duplicates: [...items.dupes, ...decisions.dupes],
+    alike: items.alike,
     updated: [...items.updated, ...decisions.updated],
     logs: logs.filter((l) => !l.exists).map((l) => l.to), drafts: drafts.filter((d) => d.action === "move").map((d) => d.file),
     jobs: jobs.length, settings: settings.changes, warnings,
@@ -334,6 +358,11 @@ export function describeMerge(s) {
   if (s.duplicates.length) {
     row("already in", `${n(s.duplicates.length, "record")} with the same text ${s.duplicates.length === 1 ? "is" : "are"} kept once:`)
     for (const d of s.duplicates) lines.push(`${" ".repeat(13)}${d.from} = ${d.into}  ${d.text.length > 90 ? d.text.slice(0, 89) + "…" : d.text}`)
+  }
+  const short = (t) => (t.length > 70 ? t.slice(0, 69) + "…" : t)
+  for (const a of s.alike || []) {
+    row("look alike", `${a.id} (was ${a.from}) and ${a.like}:`)
+    lines.push(`${" ".repeat(13)}${a.id}  ${short(a.text)}`, `${" ".repeat(13)}${a.like}  ${short(a.likeText)}`)
   }
   for (const u of s.updated || []) {
     if (u.what.startsWith("kept")) row("unchanged", `${u.id} stays ${u.what.slice(5)}: it was ${u.what.slice(5)} here, though ${u.from} in ${s.from.id} was not`)
@@ -504,5 +533,50 @@ export async function mergeWorkstream(fromId, intoId, { dryRun = false, acrossSh
     throw e
   })
   try { await store.syncMirror(intoId) } catch {} // best effort, as after any item change
+  return result
+}
+
+// ------------------------------------------------------------------ one item
+
+// `ws item move <id> <ITEM> <to>`: one item, open or closed, to another workstream, for an
+// item recorded under the wrong one. It gets a new ID in <to>'s prefix and keeps its text,
+// who it waits on, the day it was added and its notes, plus a "from:" line, so the old ID
+// still finds it (ws find) and a later merge of the two workstreams knows it already moved.
+// An open item <to> already has with the same text is kept once, as in a merge.
+// In <from> the item stays as a closed line that says where it went ("moved: <to> <NEW-ID>").
+// It is not deleted: with sync, a line one machine deletes comes back from another that
+// still has it, while a closed one stays closed everywhere. A later merge of the two
+// workstreams reads that line and leaves the moved item as it is (see planItems).
+// <to> is written first, so a move stopped halfway leaves the item open in both, and running
+// it again finishes it without adding a second copy.
+export async function moveItem(fromId, itemId, toId, { acrossShares = false } = {}) {
+  store.assertId(fromId); store.assertId(toId)
+  if (fromId === toId) throw new Error(`${itemId} is already in ${toId}`)
+  const from = await store.getWorkstream(fromId, { logs: false }), into = await store.getWorkstream(toId, { logs: false })
+  if (into.status === "archived") throw new Error(`${toId} is archived; unarchive it first (ws unarchive ${toId})`)
+  const shareName = (id) => store.shareOf(id)?.name || null
+  const where = (id) => (shareName(id) ? `the "${shareName(id)}" share` : "the main data folder")
+  if (shareName(fromId) !== shareName(toId) && !acrossShares) {
+    throw new Error(`${fromId} is in ${where(fromId)} and ${toId} in ${where(toId)}, which sync to different places: moving the item would put it in front of whoever ${where(toId)} syncs to. If that is what you want, run it in a terminal with --across-shares.`)
+  }
+  const result = await withLocks([path.join(from.dir, "open.md"), path.join(into.dir, "open.md")], async () => {
+    const src = await store.readOpen(fromId), dst = await store.readOpen(toId)
+    for (const [w, st] of [[from, src], [into, dst]]) {
+      if (st.unparsed.length) throw new Error(`${store.tildify(path.join(w.dir, "open.md"))} has item lines ws can't read; fix them by hand:\n  ${st.unparsed.slice(0, 3).join("\n  ")}`)
+    }
+    const item = src.items.find((i) => i.id.toUpperCase() === String(itemId).toUpperCase())
+    if (!item) throw store.conflict(`${itemId} not found in ${fromId}`)
+    const gone = movedTo(item)
+    if (gone) throw store.conflict(`${item.id} was already moved to ${gone[1]}, as ${gone[2]}`)
+    const plan = planItems(from, into.prefix, { items: [item], notes: [] }, dst)
+    const newId = plan.map.get(key(item.id))
+    await store.writeFileAtomic(path.join(into.dir, "open.md"), store.renderOpen({ ...plan.state, notes: dst.notes }, into.title))
+    const wasDone = item.done
+    item.extra = [...(item.extra || []), `moved: ${toId} ${newId}`]
+    if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}` }
+    await store.writeFileAtomic(path.join(from.dir, "open.md"), store.renderOpen(src, from.title))
+    return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, status: into.status }
+  })
+  for (const id of [fromId, toId]) { try { await store.syncMirror(id) } catch {} } // best effort, as after any item change
   return result
 }

@@ -4,6 +4,22 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-04
+
+Fixes to 0.7.0's handling of a session that ended without notes, was filed by its folder, and then logged to another workstream.
+
+**Upgrading:** nothing to migrate.
+
+### Fixed
+- The folder's placeholder entry is withdrawn only after the session's entry in the other workstream is written. Before, a session-end hook that was cut short between the two could leave the session filed nowhere.
+- It is not withdrawn across a sync share's edge, nor when someone added text under the hook's line.
+- A queued summary for the old workstream is removed under the lock its worker holds, so no draft is left behind for an entry that is gone.
+- A session started for a workstream (`WS_ID`, `ws go`) keeps that mark when it ends again without it, and one you filed by hand keeps yours when it ends once with `WS_ID`.
+- When a refile can't queue the new summary, the command it names now works: it prints the whole session id, and `ws summarize <id> --session` also takes the short form `ws show` prints.
+
+### Docs
+- `TESTING.md` lists the new suites; `docs/SYNC.md` covers moved items, refiled sessions and mixed versions; `docs/CONFIGURATION.md` covers the off-topic eval fields and the `consolidate` procedure; the README names `ws review move` and `ws refile --relink`.
+
 ## 0.7.0 — 2026-12-04
 
 Sessions land where the work was done, and an item or session that ended up under the wrong workstream can be moved.

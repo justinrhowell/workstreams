@@ -524,9 +524,6 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
     else backFrom = (await listInbox()).find((r) => r.session === session_id && r.refiled_from)?.refiled_from || null
     if (backFrom) link = null
   }
-  // Filed by its folder when it ended before, and since then it logged to this workstream:
-  // the folder's entry was a guess, and the session must not sit in both.
-  if (link && filedBy === "note") await withdrawFolderFiling(session_id, link).catch(() => {})
   // The ignore list only silences sessions that no workstream claims.
   if (!link) for (const ig of await ignoredCwds()) if (under(cwd, ig)) return { action: "skip", why: `ignored cwd ${ig}` }
   // Shell commands usually write relative paths: resolve them against the session's folder.
@@ -561,7 +558,14 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
     const logDir = path.join(store.wsDir(link), "log")
     // One level only, so a workstream that just left isn't brought back as an empty folder.
     try { await fs.mkdir(logDir) } catch (e) { if (e.code !== "EEXIST") throw e }
-    return store.withLock(path.join(logDir, ".capture"), () => linkSession(link, meta, session_id, t))
+    const filed = await store.withLock(path.join(logDir, ".capture"), () => linkSession(link, meta, session_id, t))
+    // Filed by its folder when it ended before, and since then it logged to this workstream:
+    // the folder's entry was a guess, and the session must not sit in both. Only once its
+    // entry here is written: a hook that is cut short leaves the session in two places, not in none.
+    if (filedBy === "note") {
+      await withdrawFolderFiling(session_id, link).catch((e) => fs.appendFile(path.join(store.ROOT, "hook-errors.log"), `${new Date().toISOString()} ${tool} end: the earlier entry for this session was not withdrawn: ${e.message}\n`).catch(() => {}))
+    }
+    return filed
   }
 
   // Inbox: one file per session.
@@ -605,7 +609,11 @@ async function linkSession(link, meta, session_id, t) {
     // Same session ending again (e.g. after a resume): refresh its own file.
     const { data, content } = parseMd(store.normalizeEol(await fs.readFile(existing.file, "utf-8")))
     const files = [...new Set([...(data.files_touched || []), ...meta.files_touched])]
-    await writeLogFile(existing.file, { ...data, ...meta, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
+    // How it came to be here stays on the log once it was put here on purpose: started for this
+    // workstream (WS_ID), assigned or refiled by hand. A later end doesn't make it the folder's
+    // guess, nor turn a person's filing into WS_ID's.
+    const filedBy = ["ws_id", ...HAND_FILED].includes(data.filed_by) ? { filed_by: data.filed_by } : {}
+    await writeLogFile(existing.file, { ...data, ...meta, ...filedBy, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
     return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") }
   }
   const file = await store.appendLog(link, { ...meta, source: "hook", summary: `(auto) ${t.title || "untitled session"}` })
@@ -749,17 +757,30 @@ const HAND_FILED = ["assigned", "refiled"]
 async function withdrawFolderFiling(session, to) {
   const tag = store.sessionTag(session)
   const mine = (logs) => logs.filter((l) => l.session === session)
-  const guess = (logs) => logs.length > 0 && logs.every((l) => l.filed_by === "folder" && l.source === "hook" && isPlaceholder(l.summary) && !(l.closed || []).length && !(l.added || []).length)
+  // The hook's one line and nothing after it: text someone added below it is theirs.
+  const untouched = (l) => /^\(auto\) [^\n]*$/.test(String(l.summary || "").trim())
+  const guess = (logs) => logs.length > 0 && logs.every((l) => l.filed_by === "folder" && l.source === "hook" && untouched(l) && !(l.closed || []).length && !(l.added || []).length)
+  const shareName = (id) => store.shareOf(id)?.name || null
   for (const w of await store.listWorkstreams()) {
-    if (w.id === to || w.status === "archived" || !guess(mine(w.logs))) continue
+    // Never across a sync share's edge: what another share's machines hold is not this note's to remove.
+    if (w.id === to || w.status === "archived" || shareName(w.id) !== shareName(to) || !guess(mine(w.logs))) continue
     const draftFile = path.join(store.proposalsDir(w.id), `${tag}.md`)
     const there = (f) => fs.access(f).then(() => true, () => false)
     await store.withLock(path.join(w.dir, "log", ".capture"), async () => {
       const now = mine(await store.listLogs(w.id))
-      if (!guess(now) || (await there(draftFile)) || (await there(`${draftFile}.accepting`))) return
+      const drafted = async () => (await there(draftFile)) || (await there(`${draftFile}.accepting`))
+      if (!guess(now) || (await drafted())) return
+      // The queued summary goes first, under the lock its worker holds while it publishes a
+      // draft; then the draft is looked for once more, so none is left behind for a log that is gone.
       for (const qfile of [path.join(summarize.QUEUE_DIR, `${tag}.json`), path.join(summarize.QUEUE_DIR, "failed", `${tag}.json`)]) {
-        try { if (JSON.parse(await fs.readFile(qfile, "utf-8")).ws === w.id) await fs.rm(qfile, { force: true }) } catch {}
+        if ((await store.readText(qfile)) === null) continue
+        await store.withLock(qfile, async () => {
+          const raw = await store.readText(qfile)
+          if (raw !== null && JSON.parse(raw).ws === w.id) await fs.rm(qfile, { force: true })
+        })
       }
+      // (A queue file that can't be read stops here, before the log goes: the error is the hook's to record.)
+      if (await drafted()) return
       for (const l of now) { await fs.rm(l.file, { force: true }); store.touched(l.file) }
     })
     try { await store.syncMirror(w.id) } catch {}

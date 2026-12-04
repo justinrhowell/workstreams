@@ -106,7 +106,7 @@ The summarizer runs as a detached process started by the hooks, so its API key v
 |---|---|
 | `ignore.txt` | One folder per line. Sessions there that no workstream claims are dropped instead of going to the inbox. `ws inbox ignore <n> --cwd` adds to it |
 | `procedures/<name>.md` | Reusable instructions for a kind of work, with `{{vars}}`. They belong to no workstream: name one in a workstream's `procedure:`, or run it on its own with `ws go --procedure <name> var=value` (below). `ws procedures` lists them |
-| `eval/cases/*.json`, `eval/floors.json` | Your summarizer eval cases and pass floors (format at the top of `ws/lib/eval.mjs`) |
+| `eval/cases/*.json`, `eval/floors.json` | Your summarizer eval cases and pass floors (format at the top of `ws/lib/eval.mjs`). A case may say whether its session is the workstream's work (`"off_topic": true` or `false` under `expect`); `off_topic_accuracy` in `floors.json` (0 to 1) fails a run that gets too many of those wrong |
 | `hook-errors.log` | Hooks never fail a session. If one hits an error, it lands here. So does a transcript that was there but couldn't be read to the end |
 
 ## A workstream's settings
@@ -154,6 +154,8 @@ ws procedures site-qa         # print one
 ws go --procedure site-qa url=example.com env=staging     # edit it, then start a session with it, here
 ws prompt --procedure site-qa url=example.com env=staging # print it (and copy it) instead
 ```
+
+The repo ships one to copy into your `procedures/` folder: [`docs/procedures/consolidate.md`](procedures/consolidate.md) reviews a long list of workstreams and proposes what to merge, group, move or close (`ws go --procedure consolidate`).
 
 A procedure belongs to no workstream, and there are two ways to use one:
 

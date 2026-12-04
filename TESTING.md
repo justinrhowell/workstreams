@@ -16,6 +16,9 @@ Notable suites:
 - `groups.test.mjs`: groups match in any case and keep one spelling, `ws ls` with headings, filters and `--json`, `ws groups` and `ws group set|clear|rename`.
 - `combine.test.mjs`: `ws merge`: new IDs in order, closed and superseded records staying so in every surface, duplicates kept once, logs, drafts and queued summaries rewritten with the same ID map, the source left whole in the trash, a second run after a failure adding nothing twice (and carrying over what was closed since), an id used again after its merge, what was written to the source while the merge ran, the refusals (archived, unreadable, across a share), sessions of the merged workstream filed under the new one, and the preview-then-fingerprint gate of `ws_merge`.
 - `capture.test.mjs`: how ended sessions are linked, skipped or sent to the inbox.
+- `filing.test.mjs`: where a session is filed when its notes and its folder disagree: a parked or done workstream keeping its folder, a note never crossing a sync share's edge, a session filed by its folder and later logged elsewhere, and the notes about folders that contain other workstreams' folders.
+- `refile.test.mjs`, `refile-edges.test.mjs`: `ws refile` and `--relink` (what moves, what is adopted, what a person filed staying put, a refile that stopped partway), the draft dropped and shown, the off-topic verdict in the validator, `ws review`, the eval and MCP, and the failures: a draft replaced since it was shown, a summary that can't be queued, a relink that fails on one session.
+- `items.test.mjs`: unique item prefixes, the open items named when a workstream is archived or marked done, `ws doctor --overlap`, and `ws item move` (new ID, the closed line left behind, what sync and a later merge make of it).
 - `setup.test.mjs`: `ws setup` merges hooks without disturbing other settings, leaves compound hooks alone, reconciles MCP and the CLI link, uninstalls cleanly, and only ever calls the `claude`/`codex` on the env it's given (stub CLIs in tests).
 - `board-service.test.mjs`: the Linux board service: the systemd unit is rendered with correct escaping and 127.0.0.1 binding, and install/uninstall make the right `systemctl --user` calls (a fake runner; the CLI check runs on Linux only, with a stub `systemctl`).
 - `platform.test.mjs`: native Windows is refused by the CLI and MCP server while hooks still exit 0 (runs in the Windows CI job), WSL detection, and setup's WSL warnings.
@@ -27,7 +30,7 @@ Notable suites:
 ws eval [--runs N] [--case NAME]
 ```
 
-Scores the summarizer against your own sessions with known correct answers (`$WS_ROOT/eval`). It needs a configured model and your private cases, so it isn't part of CI. Run it before changing the summarizer prompt, the model or the validator.
+Scores the summarizer against your own sessions with known correct answers (`$WS_ROOT/eval`): which items it closes, and, for cases that say so (`"off_topic": true|false` under `expect`), whether it recognises a session that isn't the workstream's work. It needs a configured model and your private cases, so it isn't part of CI. Run it before changing the summarizer prompt, the model or the validator.
 
 ## Board
 

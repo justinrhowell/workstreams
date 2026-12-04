@@ -45,6 +45,20 @@ set it up, and it needs nothing but git and an SSH-reachable (or local) git remo
   wins: the other old id stops saying where it went, so a session still running in it goes to
   the inbox and a summary still queued for it is dropped.
 
+- **`ws item move`, `ws refile` and sync.** A moved item leaves its old line behind, closed, with
+  a note of where it went: a line that was simply deleted would come back from another machine
+  at the next sync. A refiled session's log is removed from the old workstream on every machine
+  and appears in the new one (if another machine changed that log meanwhile, for example by
+  accepting its draft, sync stops with a conflict to settle by hand, like any other). Both are refused between the main data folder and a share (or
+  between two shares) unless you pass `--across-shares`, and run `ws sync` first for the same
+  reason as before a merge. If two machines move items to the same workstream before syncing,
+  one new ID is renumbered; the item's `from:` line still names where it came from, while the
+  old line's pointer keeps the first number.
+- **Mixed versions.** Update every synced machine to 0.7 together. A machine still on 0.6
+  keeps the new lines and fields without reading them, and until it is updated, don't run
+  `ws merge` on it between two workstreams an item was moved between: it reads the closed line
+  the move left behind as "closed since" and closes the moved item.
+
 ## Set up
 
 1. **A remote you control.** For example a bare repo on an always-on machine you reach over SSH:
@@ -88,8 +102,10 @@ workstreams (if any) stay local. Routing is by id, so a new `clinic-x` lands in 
 machine. Set up shares before the first push: once data is in a repo's history, every clone of it
 has it.
 
-A session's log goes wherever its workstream syncs. That includes a session filed under a shared
-workstream because it logged its notes there from another folder: its title, folder and list of
+A session's log goes wherever its workstream syncs. A session's notes never file it across a
+share's edge: started in the folder of a workstream that syncs somewhere else, it stays with
+that workstream whatever it logged. Started in a folder no workstream claims, it is filed where
+it logged, and that includes a shared workstream: its title, folder and list of
 files touched are then in the share, like those of a session started in the workstream's own folder.
 
 To move existing workstreams into a new share on the machine that has them: add the share to

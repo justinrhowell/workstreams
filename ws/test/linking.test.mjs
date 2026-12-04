@@ -160,10 +160,13 @@ test("a session stays with the workstream it started in when that workstream is 
   const again = await end("s-done-0001", await transcript("done-mid", [edit, { name: "Edit", input: { file_path: path.join(dir, "about.html") } }]), dir)
   assert.equal(again.ws, "launch")
 
-  // A session that starts after it was marked done is not claimed, and one that started in
-  // it is let go once the workstream is archived or moved to another folder.
-  assert.equal(await started("s-done-0002"), "")
-  assert.equal((await end("s-done-0002", await transcript("after-done", [edit]), dir)).action, "inbox")
+  // A session that starts after it was marked done is not claimed: it is told whose folder
+  // this is, and goes to the inbox with that workstream named. One that started in it is let
+  // go once the workstream is archived or moved to another folder.
+  assert.match(await started("s-done-0002"), /This folder belongs to workstream "launch" \(Launch\), which is done, so this session is not filed under it by itself/)
+  const after = await end("s-done-0002", await transcript("after-done", [edit]), dir)
+  assert.equal(after.action, "inbox")
+  assert.equal(after.suggestions[0], "launch")
   await store.updateWorkstream("launch", { status: "active" })
   await started("s-done-0003")
   await started("s-done-0004")
@@ -200,11 +203,28 @@ test("notes logged to two workstreams, or only items added, still go to the inbo
   assert.equal(ghost.action, "inbox")
 })
 
-test("the folder still decides first, and an archived workstream is never linked by a note", async () => {
+test("a session's own note beats the folder it ran in; WS_ID beats both; an archived workstream is never linked by a note", async () => {
+  // Started in proj's folder, but every note it logged went to alpha: it is alpha's session.
   await pause()
   await store.appendLog("alpha", { summary: "Logged elsewhere from proj.", via: "agent" })
   const r = await end("s-folder-0001", await transcript("folder", [mcpLog("alpha", "Logged elsewhere from proj.")]), proj)
-  assert.equal(r.ws, "proj")
+  assert.equal(r.ws, "alpha")
+  assert.equal(r.action, "adopted")
+  assert.ok(!(await logsOf("proj")).some((l) => l.session === "s-folder-0001"), "no placeholder is left under the folder's workstream")
+  // Notes to two workstreams say nothing: the folder decides, as before.
+  await pause()
+  await store.appendLog("alpha", { summary: "One note here.", via: "agent" })
+  await store.appendLog("beta", { summary: "And one there.", via: "agent" })
+  const two = await end("s-folder-0002", await transcript("folder2", [mcpLog("alpha", "One note here."), mcpLog("beta", "And one there.")]), proj)
+  assert.equal(two.ws, "proj")
+  // Reading another workstream, or adding an item to it, is not filing: the folder decides.
+  const read = await end("s-folder-0003", await transcript("folder3", [{ name: "mcp__ws__ws_item_add", input: { id: "alpha", text: "Seen in passing" } }, { name: "Edit", input: { file_path: path.join(proj, "a.txt") } }]), proj)
+  assert.equal(read.ws, "proj")
+  // Started for a workstream (`ws go`, WS_ID): that one, whatever it logged and wherever it ran.
+  await pause()
+  await store.appendLog("alpha", { summary: "Logged to alpha from a beta session.", via: "agent" })
+  const named = await cap.captureSession({ tool: "claude", session_id: "s-folder-0004", transcript_path: await transcript("folder4", [mcpLog("alpha", "Logged to alpha from a beta session.")]), cwd: proj, wsId: "beta" })
+  assert.equal(named.ws, "beta")
   await store.createWorkstream("shelved", { title: "Shelved", cwd: path.join(tmp, "elsewhere-s") })
   await store.appendLog("shelved", { summary: "Note to a shelved one.", via: "agent" })
   await store.archiveWorkstream("shelved")

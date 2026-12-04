@@ -357,10 +357,13 @@ export async function digestTranscript(tool, file) {
 
 // ------------------------------------------------------------------ model call
 
+export const OFF_TOPIC_SUMMARY = "The session worked on something other than this workstream (the summarizer gave no summary of it)."
+
 const SYSTEM = `You maintain a work tracker. You read a digest of one AI coding/design session and propose updates to its workstream. Reply with JSON only:
-{"summary": string, "close": [{"id": string, "quote": string, "why": string}], "add": [{"text": string, "waiting": string|null}], "decide": [{"text": string, "why": string, "rejected": [string], "quote": string}]}
+{"on_topic": boolean, "summary": string, "close": [{"id": string, "quote": string, "why": string}], "add": [{"text": string, "waiting": string|null}], "decide": [{"text": string, "why": string, "rejected": [string], "quote": string}]}
 Rules:
-- summary: 1-3 sentences, past tense. The first sentence states the main outcome concretely (what was built/fixed/decided, with file names where useful). Describe the work only: don't say whether items were closed or the tracker was updated (your proposal does that, and the summary is read after it is applied).
+- on_topic: decide this first. Sessions are filed by the folder they started in, so now and then one lands under a workstream it has nothing to do with. false only when the session's work clearly belongs to some other project, client or subject than this WORKSTREAM (judge by what was actually worked on, against the workstream's title and OPEN ITEMS). true when it worked on this workstream in any part, and true when you are unsure. When false, close and decide must be empty: an unrelated session finishes nothing here.
+- summary: always required, also when on_topic is false (then it says what the session worked on instead). 1-3 sentences, past tense. The first sentence states the main outcome concretely (what was built/fixed/decided, with file names where useful). Describe the work only: don't say whether items were closed or the tracker was updated (your proposal does that, and the summary is read after it is applied).
 - close: only items from the OPEN ITEMS list that this session itself finished AND verified. "quote" must be copied word for word from an ASSISTANT or TOOL line of the digest that shows the result (at least 5 words), never from the OPEN ITEMS list or the user's request, and must be about that exact item. If the session merely mentions or plans the item, do not close it. If unsure, do not close.
 - add: only concrete unresolved follow-ups that are NOT already in OPEN ITEMS (check each one; restating an open item in other words is wrong). One line each, actionable by a stranger. waiting = person or org name, or null.
 - decide: only choices the user clearly made or confirmed in this session (not suggestions, not things still being weighed). "quote" is copied word for word from the digest where it was decided. Do not restate anything under DECIDED. If the session goes against something under DECIDED, do not decide it; mention the conflict in the summary instead.
@@ -469,6 +472,9 @@ function overlap(a, b) {
   for (const w of A) if (B.has(w)) n++
   return { n, ratio: n / Math.max(1, Math.min(A.size, B.size)) }
 }
+// Two item texts that may be one task said twice: the test that keeps a drafted follow-up
+// from restating an open item. `ws merge` uses it to point out look-alikes on both sides.
+export const alike = (a, b) => { const o = overlap(a, b); return o.n >= 3 || o.ratio >= 0.5 }
 
 // A quote that reports failure ("the nav still overlaps at 375px") shares the item's words
 // but is evidence against closing it. Only phrases that say so count: bare words like
@@ -546,8 +552,17 @@ export function validateProposal(raw, openItems, digest = null, decided = []) {
   // Legacy data may have lowercase prefixes; compare IDs case-insensitively everywhere.
   const openIds = new Set(openItems.map((i) => i.id.toUpperCase()))
   const str = (v) => (typeof v === "string" ? v.trim() : "")
-  const summary = str(p.summary)
+  // A model that calls the session off-topic sometimes writes no summary ("nothing here to
+  // summarize"). The verdict is the useful part, so the draft is kept with a stand-in line
+  // rather than failed and retried until the job gives up.
+  const summary = str(p.summary) || (p.on_topic === false ? OFF_TOPIC_SUMMARY : "")
   if (!summary) throw new Error("empty summary")
+  // The model's own verdict that the session isn't this workstream's work (it was filed here
+  // by its folder). Only an explicit false counts. Nothing such a session "finished" or
+  // "decided" applies by itself: every close and decision it still proposed is listed as
+  // unverified, for the reviewer to confirm one by one or, more likely, to move the session.
+  const offTopic = p.on_topic === false
+  const OFF_TOPIC = "the session looks like another workstream's work"
   const byId = new Map(openItems.map((i) => [i.id.toUpperCase(), i]))
   const seenText = (id) => (typeof byId.get(id)?.text === "string" ? { item: byId.get(id).text } : {})
   // A close is evidence of work done, so it must quote the assistant or a tool, never the
@@ -577,7 +592,7 @@ export function validateProposal(raw, openItems, digest = null, decided = []) {
     .map((c) => ({ id: str(c?.id).toUpperCase(), quote: str(c?.quote), evidence: str(c?.why || c?.evidence) }))
     .filter((c) => {
       if (!openIds.has(c.id) || !(c.quote || c.evidence)) return false
-      const why = checkClose(c)
+      const why = offTopic ? OFF_TOPIC : checkClose(c)
       if (why) unverified.push({ id: c.id, ...seenText(c.id), evidence: c.evidence || c.quote, failed: why })
       return !why
     })
@@ -598,8 +613,8 @@ export function validateProposal(raw, openItems, digest = null, decided = []) {
     if (!text || text.length > 300) continue
     if (decided.some((x) => { const o = overlap(x.text, text); return o.n >= 3 || o.ratio >= 0.5 })) continue
     const rec = { text, why: str(d?.why) || null, rejected: (Array.isArray(d?.rejected) ? d.rejected : []).map(str).filter(Boolean).slice(0, 4), quote }
-    let failed = null
-    if (dig != null) {
+    let failed = offTopic ? OFF_TOPIC : null
+    if (!failed && dig != null) {
       const q = norm(quote).replace(/[.…]+$/, "")
       if (quote.split(/\s+/).length < 5) failed = "quote too short"
       else if (!userDig.includes(q)) failed = norm(digest).includes(q) ? "not the user's words; confirm the user decided it" : "quote not found in the session"
@@ -607,7 +622,7 @@ export function validateProposal(raw, openItems, digest = null, decided = []) {
     decide.push(failed ? { ...rec, unverified: failed } : rec)
     if (decide.length >= 3) break
   }
-  return { summary: summary.slice(0, 800), close, add, unverified: unverified.slice(0, 5), decide }
+  return { summary: summary.slice(0, 800), close, add, unverified: unverified.slice(0, 5), decide, ...(offTopic ? { off_topic: true } : {}) }
 }
 
 // ------------------------------------------------------------------ drain
@@ -633,7 +648,7 @@ export async function processJob(job, cfg) {
   const dir = store.proposalsDir(job.ws)
   await fs.mkdir(dir, { recursive: true })
   const file = path.join(dir, `${store.sessionTag(job.session)}.md`)
-  const data = { ws: job.ws, session: job.session, tool: job.tool, log: job.log, model, created: new Date().toISOString(), close: proposal.close, add: proposal.add, unverified: proposal.unverified, decide: proposal.decide }
+  const data = { ws: job.ws, session: job.session, tool: job.tool, log: job.log, model, created: new Date().toISOString(), close: proposal.close, add: proposal.add, unverified: proposal.unverified, decide: proposal.decide, off_topic: proposal.off_topic }
   for (const k of Object.keys(data)) if (data[k] === undefined) delete data[k] // YAML can't hold undefined (a job queued without a log)
   // Deleted while the model was working, or the job was re-queued (a newer session end):
   // don't publish this generation's proposal.
@@ -782,6 +797,7 @@ function checkDraft(data) {
     const v = data[k]
     if (v != null && typeof v === "object" && !(v instanceof Date)) throw new Error(`${k} must be text`)
   }
+  if (data.off_topic != null && typeof data.off_topic !== "boolean") throw new Error("off_topic must be true or false")
   for (const [k, need] of Object.entries(DRAFT_LISTS)) {
     const v = data[k]
     if (v === undefined || v === null) continue

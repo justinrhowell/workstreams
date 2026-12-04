@@ -62,8 +62,10 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
     if (!id) return false
     setBusy(true)
     try {
-      await api.act(id, body)
+      const r = await api.act(id, body) as { note?: string } | undefined
       if (done) toast.success(done)
+      // Marked done or archived with items still open: they no longer list anywhere.
+      if (r?.note) toast.warning(r.note, { duration: 12000 })
       // A deleted workstream can't be read back, and the panel closes right after anyway.
       if (body.action !== "delete") await load()
       onChange()

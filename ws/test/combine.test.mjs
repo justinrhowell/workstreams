@@ -29,7 +29,15 @@ const { mergeWorkstream, planMerge, describeMerge } = await import("../lib/combi
 const BIN = fileURLToPath(new URL("../bin/ws.mjs", import.meta.url))
 const ws = (...args) => spawnSync(process.execPath, [BIN, ...args], { encoding: "utf-8", env: { ...process.env } })
 const dirOf = (name) => path.join(tmp, name)
-const mk = async (id, fields = {}) => { await fs.mkdir(dirOf(id), { recursive: true }); return store.createWorkstream(id, { title: `Title of ${id}`, cwd: dirOf(id), ...fields }) }
+// The tests name their prefixes, and some names repeat across tests that share this data
+// folder. A prefix another workstream has is refused when given to `ws new` or `ws set`, so
+// each is written into the file as data from before that rule has it.
+const mk = async (id, { prefix, ...fields } = {}) => {
+  await fs.mkdir(dirOf(id), { recursive: true })
+  await store.createWorkstream(id, { title: `Title of ${id}`, cwd: dirOf(id), ...fields })
+  if (prefix) await store.updateWorkstream(id, (data) => { data.prefix = prefix })
+  return store.getWorkstream(id)
+}
 const itemsOf = async (id) => (await store.readOpen(id)).items
 const item = async (id, itemId) => (await itemsOf(id)).find((i) => i.id === itemId)
 const read = (...p) => fs.readFile(path.join(...p), "utf-8")
@@ -404,7 +412,7 @@ test("a warning says when open items move into a workstream that isn't live", as
   await store.addItem("old-k", "Still to do")
   const p = await planMerge("old-k", "new-k")
   assert.match(p.summary.warnings.join("\n"), /new-k is parked: the 1 open item moving into it won't show/)
-  assert.match(p.summary.warnings.join("\n"), /new sessions there are no longer filed under it \(they go to the inbox, or to a workstream whose folder contains that one\)/)
+  assert.match(p.summary.warnings.join("\n"), /new sessions there are no longer filed under it \(they go to the inbox\) unless they log to new-k; to move it: ws set new-k cwd=/)
 })
 
 // ------------------------------------------------------------ sessions under way
@@ -808,7 +816,8 @@ test("a session of a merged workstream whose folder lies inside another workstre
   await mk("nest-a", { prefix: "NA" })
   const sub = path.join(dirOf("nest-a"), "sub")
   await fs.mkdir(sub, { recursive: true })
-  await store.createWorkstream("nest-b", { title: "Nested", cwd: sub, prefix: "NB" })
+  await store.createWorkstream("nest-b", { title: "Nested", cwd: sub })
+  await store.updateWorkstream("nest-b", (data) => { data.prefix = "NB" })
   await mk("nest-c", { prefix: "NC" })
   assert.match(await cap.startContext({ tool: "claude", session_id: "sess-nested", cwd: sub }), /workstream "nest-b"/)
   await mergeWorkstream("nest-b", "nest-c")

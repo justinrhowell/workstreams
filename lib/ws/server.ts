@@ -110,6 +110,10 @@ function proposalView(p: any) {
     close: seen.close as { id: string; item?: string; evidence: string }[], add: (p.add || []) as { text: string; waiting: string | null }[],
     unverified: seen.unverified as { id: string; item?: string; evidence: string; failed: string }[],
     decide: (p.decide || []) as { text: string; why: string | null; rejected: string[]; quote: string; unverified?: string }[],
+    // The summarizer judged the session isn't this workstream's work (it was filed here by its folder).
+    offTopic: p.off_topic === true,
+    // What `ws refile` takes: unlike the first characters of the id, the tag is unique for Codex sessions too.
+    tag: store.sessionTag(p.session) as string,
     // Sent back with accept/reject: the server refuses if the draft on disk is no longer this one.
     fingerprint: summarize.proposalFingerprint(p) as string,
   }
@@ -191,7 +195,9 @@ export async function workstreamAction(id: string, body: any) {
       }
       if (body.waiting_on !== undefined) patch.waiting_on = body.waiting_on === null ? "" : text(body.waiting_on, "waiting on", true) ?? ""
       if (!Object.keys(patch).length) throw new Error("nothing to change")
-      return store.updateWorkstream(id, patch)
+      await store.updateWorkstream(id, patch)
+      // Marked done with items still open: they no longer list anywhere, so say so.
+      return { note: patch.status ? store.openLeftNote(id, await store.openLeft(id)) : "" }
     }
     case "group": {
       // null or "" takes the workstream out of its group.
@@ -200,8 +206,10 @@ export async function workstreamAction(id: string, body: any) {
     }
     case "log":
       return store.appendLog(id, { summary: text(body.summary, "summary").trim(), tool: "board" })
-    case "archive":
-      return store.archiveWorkstream(id)
+    case "archive": {
+      const r = await store.archiveWorkstream(id)
+      return { ...r, note: store.openLeftNote(id, r) }
+    }
     case "unarchive":
       return store.unarchiveWorkstream(id)
     case "delete":

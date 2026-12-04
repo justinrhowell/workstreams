@@ -64,7 +64,7 @@ export function ReviewList({ version, onChange, onOpen }: { version: number; onC
 
 export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
   const [close, setClose] = useState(true)
-  const [add, setAdd] = useState(true)
+  const [add, setAdd] = useState(!p.offTopic) // an unrelated session's follow-ups aren't this workstream's
   const [confirm, setConfirm] = useState<string[]>([]) // unverified closes: off until ticked
   const [decide, setDecide] = useState(true)
   const [confirmDec, setConfirmDec] = useState<number[]>([]) // unverified decisions: off until ticked
@@ -91,6 +91,11 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
         {p.created} · {p.tool} session {p.session.slice(0, 8)} · drafted by {p.model}
       </div>
       <p className="mt-1">{p.summary}</p>
+      {p.offTopic && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          This session doesn&apos;t look like {p.ws}&apos;s work (it was filed here by its folder). To move it to the workstream it belongs to, or back to the inbox: <span className="font-mono">ws refile {p.tag} &lt;id|inbox&gt;</span>
+        </p>
+      )}
       {p.close.length > 0 && (
         <label className="mt-2 flex items-start gap-2">
           <Checkbox checked={close} onCheckedChange={(v) => setClose(v === true)} className="mt-0.5" />

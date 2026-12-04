@@ -117,14 +117,21 @@ test("a relink that fails on one session says so, moves the rest, and exits 1", 
 
 // (Not as root, which can write to a read-only folder.)
 test("a refile whose new summary can't be queued still moves the session and says what to run", { skip: process.getuid?.() === 0 }, async () => {
-  await misfile("s-queue-0001", [edit(dir("elsewhere", "books"))])
+  const sid = "5e55104e-0000-4000-8000-00000000c0de" // long enough that its short form differs from it
+  await misfile(sid, [edit(dir("elsewhere", "books"))])
   // A model is configured, and the queue folder can't be written.
   await fs.mkdir(sum.QUEUE_DIR, { recursive: true })
   await fs.chmod(sum.QUEUE_DIR, 0o555)
   after(() => fs.chmod(sum.QUEUE_DIR, 0o755))
-  const out = ws(["refile", store.sessionTag("s-queue-0001"), "books", "--from", "portal"], { WS_LLM_URL: "http://127.0.0.1:9/v1" })
+  const out = ws(["refile", store.sessionTag(sid), "books", "--from", "portal"], { WS_LLM_URL: "http://127.0.0.1:9/v1" })
   assert.equal(out.status, 0, out.stderr)
-  assert.match(out.stdout, /Refiled \S+ "s-queue-0001": portal → books\n  its log moves over[^\n]*\n  a new summary could not be queued \([^\n]+\): ws summarize books --session \S+ queues one/)
+  assert.match(out.stdout, new RegExp(`Refiled \\S+ "[^"]*": portal → books\\n  its log moves over[^\\n]*\\n  a new summary could not be queued \\([^\\n]+\\): ws summarize books --session ${sid} queues one`))
   assert.doesNotMatch(out.stdout, /a summary is queued/)
-  assert.ok((await sessionsOf("books")).includes("s-queue-0001"))
+  assert.ok((await sessionsOf("books")).includes(sid))
+  // The command it names works once the queue can be written, also with the short form.
+  await fs.chmod(sum.QUEUE_DIR, 0o755)
+  for (const s of [sid, store.sessionTag(sid)]) {
+    const q = ws(["summarize", "books", "--session", s], { WS_LLM_URL: "http://127.0.0.1:9/v1" })
+    assert.equal(q.status, 0, q.stderr)
+  }
 })

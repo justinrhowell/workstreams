@@ -68,6 +68,7 @@ ws merge shop-old shop --yes
 ws doctor --overlap         # folders inside folders, shared item prefixes, open items in finished workstreams
 ws item move shop S-4 blog  # one item to the workstream it belongs to
 ws refile 3f2a91c0 blog     # one session that was filed under the wrong workstream (ids: ws show shop)
+ws refile --relink --dry-run   # every session its folder filed that wrote its notes to one other workstream
 ws refile --relink --dry-run       # every session that logged its notes to another workstream
 ```
 
@@ -99,7 +100,7 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
 | MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act` |
 | `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |
-| Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it |
+| Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it. It also says when a session doesn't look like the workstream's work: `ws review` labels that draft, and `ws review move <n> <id>` refiles the session |
 | Board | Next.js app in this folder | Local web view (above) |
 
 ## Several machines

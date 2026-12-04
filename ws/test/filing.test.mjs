@@ -158,6 +158,31 @@ test("ended without notes and filed by its folder, then resumed and logged elsew
   assert.deepEqual(await sessionsOf("hall"), ["s-resume-0002"])
   await fs.access(draft)
   await fs.rm(draft)
+
+  // Text someone added under the hook's line is theirs: that entry stays too.
+  const third = await end("s-resume-0003", await transcript("s-resume-0003", [edit(hall)]), hall)
+  await fs.appendFile(third.file, "\nRemember the spare key is with the neighbour.\n")
+  await pause()
+  await store.appendLog("shed", { summary: "Swept the floor.", via: "agent" })
+  assert.equal((await end("s-resume-0003", await transcript("s-resume-0003", [edit(hall), mcpLog("shed", "Swept the floor.")]), hall)).ws, "shed")
+  assert.ok((await sessionsOf("hall")).includes("s-resume-0003"))
+
+  // Not across a sync share's edge: the folder was the share's when the session first ended
+  // and is nobody's now, so the note files it, and the share's entry is left alone.
+  const loft = dir("loft")
+  await mk("team-loft", loft)
+  await end("s-resume-0004", await transcript("s-resume-0004", [edit(loft)]), loft)
+  await store.updateWorkstream("team-loft", { cwd: dir("loft-moved") })
+  await pause()
+  await store.appendLog("shed", { summary: "Fixed the latch.", via: "agent" })
+  assert.equal((await end("s-resume-0004", await transcript("s-resume-0004", [edit(loft), mcpLog("shed", "Fixed the latch.")]), loft)).ws, "shed")
+  assert.ok((await sessionsOf("team-loft")).includes("s-resume-0004"))
+
+  // Started for a workstream (WS_ID), then ending again without it and without notes: still WS_ID's.
+  const forHall = (extra) => cap.captureSession({ tool: "claude", session_id: "s-resume-0005", cwd: hall, ...extra })
+  await forHall({ transcript_path: await transcript("s-resume-0005", [edit(hall)]), wsId: "hall" })
+  await forHall({ transcript_path: await transcript("s-resume-0005", [edit(hall)]) })
+  assert.equal((await store.getWorkstream("hall")).logs.find((l) => l.session === "s-resume-0005").filed_by, "ws_id")
 })
 
 test("a folder that contains other workstreams' folders is pointed out when it is set, and by doctor", async () => {

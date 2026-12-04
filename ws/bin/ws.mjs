@@ -709,7 +709,7 @@ function describeRefile(r, dry) {
   const how = r.action === "inbox" ? "  back in the inbox (ws inbox)"
     : r.action === "adopted" ? `  its own note there becomes its entry${r.file ? `: ${store.tildify(r.file)}` : ""}`
     : `  its log moves over${r.file && !dry ? `: ${store.tildify(r.file)}` : ""}${r.queued ? "; a summary is queued against that workstream" : ""}`
-  return [head, how, ...(r.queueError ? [`  a new summary could not be queued (${r.queueError}): ws summarize ${r.to} --session ${store.sessionTag(r.session)} queues one`] : []), ...(r.draft ? draftLines(r.draft, dry) : []), ...(r.listed.length ? [`  its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws item move moves one)`] : [])].join("\n")
+  return [head, how, ...(r.queueError ? [`  a new summary could not be queued (${r.queueError}): ws summarize ${r.to} --session ${r.session} queues one`] : []), ...(r.draft ? draftLines(r.draft, dry) : []), ...(r.listed.length ? [`  its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws item move moves one)`] : [])].join("\n")
 }
 
 async function cmdRefile(session, to) {
@@ -852,7 +852,8 @@ async function cmdSummarize(id) {
     return
   }
   const w = await store.getWorkstream(need(id, "<id>"))
-  const l = w.logs.find((x) => x.session && x.session.startsWith(need(opt.session, "--session")))
+  // The whole id, its start, or the short form ws prints (ws show, ws refile).
+  const l = w.logs.find((x) => x.session && (x.session.startsWith(need(opt.session, "--session")) || store.sessionTag(x.session) === opt.session))
   if (!l) die(`No logged session ${opt.session} in ${id}`)
   if (!(await summarize.llmConfig())) die(`No model configured. Add {"llm":{"url":"http://host:port/v1"}} to ${store.tildify(path.join(store.ROOT, "config.json"))}`)
   await summarize.enqueue({ ws: id, session: l.session, tool: l.tool, transcript: l.transcript, log: l.file })

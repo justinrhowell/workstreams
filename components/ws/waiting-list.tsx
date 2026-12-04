@@ -27,7 +27,7 @@ export function WaitingList({ version, onOpen }: { version: number; onOpen: (id:
   const failed = error && <LoadError what="waiting items" error={error} onRetry={load} />
   if (!data) return failed || <p role="status" className="text-sm text-muted-foreground">Loading…</p>
   return (
-    <div className="max-w-4xl space-y-5">
+    <div className="space-y-5">
       {failed}
       {!data.meSet && (
         <p className="text-xs text-muted-foreground">
@@ -46,14 +46,15 @@ export function WaitingList({ version, onOpen }: { version: number; onOpen: (id:
               <li key={`${i.ws}/${i.id}`} className="flex items-start gap-3 p-2 text-sm">
                 <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted-foreground" title={i.added ? `added ${i.added}` : "no added date"}>{itemAge(i.added)}</span>
                 <button
-                  className="w-40 shrink-0 truncate text-left text-xs text-muted-foreground underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  className="w-40 shrink-0 truncate text-left text-xs text-muted-foreground underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-current focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   aria-label={`Open ${i.wsTitle}`}
+                  title={i.wsTitle}
                   onClick={() => onOpen(i.ws)}
                 >
                   {i.ws}
                 </button>
                 <span className="w-14 shrink-0 font-mono text-xs text-muted-foreground">{i.id}</span>
-                <span className="min-w-0 flex-1">{i.text}</span>
+                <span className="min-w-0 flex-1 break-words">{i.text}</span>
               </li>
             ))}
           </ul>

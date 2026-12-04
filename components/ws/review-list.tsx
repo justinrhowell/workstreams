@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -49,11 +49,13 @@ export function ReviewList({ version, onChange, onOpen }: { version: number; onC
   return (
     <>
       {failed}
-      <div className="max-w-3xl space-y-3">
+      <div className="space-y-4">
         {rows.map((p) => (
           // Keyed by the draft's fingerprint too: a newer draft for the session starts with nothing ticked.
           <div key={p.ws + p.session + p.fingerprint}>
-            <button className="mb-1 text-sm font-medium underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={() => onOpen(p.ws)}>{p.ws}</button>
+            <h2 className="mb-1 text-sm font-medium">
+              <button className="underline decoration-muted-foreground/40 underline-offset-2 hover:decoration-current focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={() => onOpen(p.ws)}>{p.ws}</button>
+            </h2>
             <ProposalCard p={p} onDone={() => { load(); onChange() }} />
           </div>
         ))}
@@ -101,7 +103,7 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
           <Checkbox checked={close} onCheckedChange={(v) => setClose(v === true)} className="mt-0.5" />
           <span>
             Close {p.close.map((c) => (
-              <span key={c.id} className="block text-xs"><span className="font-mono">{c.id}</span> {c.item ? <>{c.item} · </> : null}<span className="text-muted-foreground">{c.evidence}</span></span>
+              <span key={c.id} className="block"><span className="font-mono text-xs text-muted-foreground">{c.id}</span> {c.item ? <>{c.item} </> : null}<span className="block text-xs text-muted-foreground">{c.evidence}</span></span>
             ))}
           </span>
         </label>
@@ -111,7 +113,7 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
           <Checkbox checked={add} onCheckedChange={(v) => setAdd(v === true)} className="mt-0.5" />
           <span>
             Add {p.add.map((a: { text: string; waiting: string | null }) => (
-              <span key={a.text} className="block text-xs">{a.text}{a.waiting ? <span className="text-muted-foreground"> · waiting on {a.waiting}</span> : null}</span>
+              <span key={a.text} className="block">{a.text}{a.waiting ? <span className="text-xs text-muted-foreground"> · waiting on {a.waiting}</span> : null}</span>
             ))}
           </span>
         </label>
@@ -123,8 +125,8 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
             onCheckedChange={(v) => setConfirm((c) => (v === true ? [...c, u.id] : c.filter((x) => x !== u.id)))}
             className="mt-0.5"
           />
-          <span className="text-xs">
-            Also close <span className="font-mono">{u.id}</span>{u.item ? ` (${u.item})` : ""}? <span className="text-muted-foreground">Unverified ({u.failed}): {u.evidence}</span>
+          <span>
+            Also close <span className="font-mono text-xs">{u.id}</span>{u.item ? ` (${u.item})` : ""}? <span className="block text-xs text-muted-foreground">Unverified ({u.failed}): {u.evidence}</span>
           </span>
         </label>
       ))}
@@ -134,7 +136,7 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
           <span>
             Record decision{p.decide.filter((d) => !d.unverified).length > 1 ? "s" : ""}{" "}
             {p.decide.filter((d) => !d.unverified).map((d) => (
-              <span key={d.text} className="block text-xs">{d.text}{d.why ? <span className="text-muted-foreground"> · {d.why}</span> : null}</span>
+              <span key={d.text} className="block">{d.text}{d.why ? <span className="block text-xs text-muted-foreground">{d.why}</span> : null}</span>
             ))}
           </span>
         </label>
@@ -146,7 +148,7 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
             onCheckedChange={(v) => setConfirmDec((c) => (v === true ? [...c, k] : c.filter((x) => x !== k)))}
             className="mt-0.5"
           />
-          <span className="text-xs">Also record decision? <span className="text-muted-foreground">Unverified ({d.unverified}): {d.text}</span></span>
+          <span>Also record decision? <span className="block text-xs text-muted-foreground">Unverified ({d.unverified}): {d.text}</span></span>
         </label>
       ) : null)}
       <div className="mt-3 flex gap-2">
@@ -165,7 +167,7 @@ export function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void })
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => act("reject")}>Reject draft</AlertDialogAction>
+              <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => act("reject")}>Reject draft</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

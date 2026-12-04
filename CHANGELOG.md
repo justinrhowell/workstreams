@@ -4,6 +4,19 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+### Changed
+- **Board layout.** The board uses the full window width, with the title, tabs and data folder in one header row. Active workstreams flow as a grid of cards beside the Waiting, Parked and Done columns, so a long Active list no longer runs far down the page.
+- **Cards.** Counts read as one line ("20 open · 3 on you · 1 on others"); only what waits on you stands out. A done workstream with open items says "8 still open". Parked and done cards drop the last-session summary.
+- **Stale workstreams** are one filter chip ("No session in 7+ days") that narrows the columns, in place of a sentence listing their ids.
+- **Detail panel.** "Copy resume prompt" and the `ws go` command are at the top, with the prompt text shown on demand. Sessions list the latest five with "Show all". The panel opens faster.
+- **Review.** The items a draft would close, add or decide are full size; the evidence is the small print. Rejecting a draft and moving a workstream to the trash confirm with a red button.
+- **Inbox.** "Ignore folder…" asks first and names the folder.
+- Dark mode: inputs and dropdowns follow the theme.
+
+### Fixed
+- Inbox: a row whose first suggestion was a finished workstream showed an empty picker with Assign enabled, and Assign filed the session into that workstream. The picker now starts empty unless a suggestion is one it lists.
+- A board card's button is named by its title alone (it was the whole card's text), and a stale card says so to a screen reader. Muted text passes contrast on grey backgrounds.
+
 ## 0.7.1 — 2026-12-04
 
 Fixes to 0.7.0's handling of a session that ended without notes, was filed by its folder, and then logged to another workstream.

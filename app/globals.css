@@ -25,10 +25,10 @@ body {
     --secondary: 0 0% 96.1%;
     --secondary-foreground: 0 0% 9%;
     --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 45.1%;
+    --muted-foreground: 0 0% 40%;
     --accent: 0 0% 96.1%;
     --accent-foreground: 0 0% 9%;
-    --destructive: 0 84.2% 60.2%;
+    --destructive: 0 72% 45%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 89.8%;
     --input: 0 0% 89.8%;
@@ -66,7 +66,7 @@ body {
     --destructive: 0 62.8% 30.6%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 20%;
-    --input: 0 0% 18%;
+    --input: 0 0% 24%;
     --ring: 0 0% 83.1%;
     --chart-1: 220 70% 50%;
     --chart-2: 160 60% 45%;
@@ -122,22 +122,6 @@ body {
     }
   }
   
-  /* Smooth transitions for loading states */
-  .animate-in {
-    animation: fadeIn 0.2s ease-in-out;
-  }
-  
-  @keyframes fadeIn {
-    from {
-      opacity: 0;
-      transform: translateY(2px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-  
   /* Reduced motion for accessibility */
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -160,79 +144,5 @@ body {
       --border: 0 0% 100%;
       --input: 0 0% 100%;
     }
-  }
-}
-
-/* Enhanced form styles for better visibility */
-@layer components {
-  /* Force input backgrounds in dialogs - Dark mode only */
-  .dark [role="dialog"] input,
-  .dark [role="dialog"] textarea,
-  .dark [role="dialog"] select,
-  .dark [role="dialog"] [role="combobox"] {
-    background-color: rgb(228 228 231) !important;
-    border-color: rgb(161 161 170) !important;
-    color: rgb(0 0 0) !important;
-  }
-  
-  .dark [role="dialog"] input::placeholder,
-  .dark [role="dialog"] textarea::placeholder {
-    color: rgb(82 82 91) !important;
-  }
-  
-  /* Input field improvements */
-  .dark input[type="text"],
-  .dark input[type="email"],
-  .dark input[type="password"],
-  .dark input[type="number"],
-  .dark textarea,
-  .dark select {
-    @apply bg-zinc-300 border-zinc-400 text-black placeholder:text-zinc-600;
-  }
-  
-  .dark input[type="text"]:focus,
-  .dark input[type="email"]:focus,
-  .dark input[type="password"]:focus,
-  .dark input[type="number"]:focus,
-  .dark textarea:focus,
-  .dark select:focus {
-    @apply bg-zinc-200 border-zinc-500 ring-2 ring-zinc-400 ring-offset-2 ring-offset-zinc-900;
-  }
-  
-  /* Button improvements for forms */
-  .dark button[type="submit"],
-  .dark button[type="button"] {
-    @apply transition-colors duration-200;
-  }
-  
-  /* Label improvements */
-  .dark label {
-    @apply text-zinc-200;
-  }
-  
-  /* Dropdown menu improvements */
-  .dark [role="menu"],
-  .dark [role="listbox"] {
-    @apply bg-zinc-200 border-zinc-400 text-black;
-  }
-  
-  .dark [role="menuitem"]:hover,
-  .dark [role="option"]:hover {
-    @apply bg-zinc-300 text-black;
-  }
-  
-  .dark [role="menuitem"],
-  .dark [role="option"] {
-    @apply text-black;
-  }
-  
-  /* Range slider improvements */
-  .dark input[type="range"] {
-    @apply accent-zinc-400;
-  }
-  
-  /* Card improvements in dialogs */
-  .dark [role="dialog"] .card {
-    @apply bg-zinc-800 border-zinc-700;
   }
 }

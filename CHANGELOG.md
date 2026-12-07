@@ -10,7 +10,7 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
   - **MCP tools:** `ws_library_find`, `ws_library_get` and `ws_library_save`. Changing an existing prompt needs the version the agent read.
   - **Board:** a Library tab to search, filter by tag, fill in and copy, edit and create prompts, and to archive and restore them (the Archived filter lists archived ones).
 - **Drafts, approved releases and test runs in the prompt library.**
-  - `ws library approve <name>[@N]` makes a version the release that uses get. Later edits are drafts until approved. Each use records the hash of the text it got.
+  - `ws library approve <name>[@N]` makes a version the release that uses get; `--hash` (and the board) refuse it if the text changed since it was shown. Later edits are drafts until approved. Each use records the hash of the text it got.
   - `--length` and `--require` (`table: A | B`, `mention: x`, or words to check by hand) say what the output needs.
   - `ws library test` runs the draft on sample sources with the model in config.json, keeps the output and checks the requirements. Sources are kept only by name and hash. `runs`, `run` and `diff` compare versions and runs.
   - `{{> other-prompt}}` includes another prompt; `{{> other-prompt@3}}` pins a version.

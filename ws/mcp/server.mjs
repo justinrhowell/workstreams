@@ -497,7 +497,7 @@ const mcpWhere = async () => {
 // The target length and requirements, shown when reading a prompt to change it. A use doesn't get
 // them: they are checks on the output (ws library test), and an agent sees what a test run sees.
 const reqs = (p) => (p.length || p.requires?.length ? `\n  Output requirements:${p.length ? `\n  - length: ${p.length}` : ""}${(p.requires || []).map((r) => `\n  - ${r}`).join("")}` : "")
-const fmtPrompt = (p) => `${p.name} (v${p.version}${p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
+const fmtPrompt = (p, { token = true } = {}) => `${p.name} (v${p.version}${token && p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
 
 server.registerTool(
   "ws_library_find",
@@ -514,7 +514,8 @@ server.registerTool(
     const L = await library()
     const list = query?.trim() ? await L.findPrompts(query, { tag }) : await L.listPrompts({ tag })
     if (!list.length) return text(query?.trim() ? `No saved prompts match "${query}"${tag ? ` with tag ${tag}` : ""}.` : tag ? `No saved prompts tagged ${tag}.` : "The prompt library is empty.")
-    return text(list.map(fmtPrompt).join("\n"))
+    // No tokens in a list: the token for a save comes with the text it was read with (ws_library_get, use: false).
+    return text(list.map((p) => fmtPrompt(p, { token: false })).join("\n"))
   }),
 )
 
@@ -556,7 +557,7 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Save a prompt to the library",
-    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get (use: false) or ws_library_find returned (like 3.mf2k1x0.1), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. A save is a draft: uses keep getting the approved release until the user approves the new version themselves (ws library approve, or the board). Mark values to fill in with {{name}}; {{> other-prompt}} includes another saved prompt.",
+    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get returned with use: false (like 3.mf2k1x0.1), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. A save is a draft: uses keep getting the approved release until the user approves the new version themselves (ws library approve, or the board). Mark values to fill in with {{name}}; {{> other-prompt}} includes another saved prompt.",
     inputSchema: {
       name: promptName,
       title: z.string().max(200).optional().describe("Short title (new prompts: defaults to the name)"),

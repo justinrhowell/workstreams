@@ -392,6 +392,7 @@ function expand(d, body, stack, used) {
   let grown = 0
   return String(body).replace(INCLUDE_RE, (m, name, ver) => {
     if ((grown += 1) > 200) throw new Error(`"${stack[0]}" has more than 200 includes`)
+    if ((used.chars ?? 0) > MAX_FILLED) throw new Error(`"${stack[0]}" comes to more than ${MAX_FILLED} characters with its includes filled in`)
     if (stack.includes(name)) throw new Error(`"${stack[0]}" includes itself: ${[...stack, name].join(" → ")}`)
     if (stack.length >= MAX_DEPTH) throw new Error(`Includes go more than ${MAX_DEPTH} deep at "${name}" (${stack.join(" → ")})`)
     const row = rowOf(d, name)
@@ -401,16 +402,19 @@ function expand(d, body, stack, used) {
       if (!v) throw new Error(`"${stack.at(-1)}" includes "${name}@${ver}", but "${name}" has no version ${ver} (it is at version ${row.version})`)
       const text = expand(d, v.body, [...stack, name], used)
       used.push({ name, version: Number(ver), pinned: true, approved: false })
+      used.chars = (used.chars ?? 0) + text.length
       return text
     }
     const rel = releaseRow(d, row.id)
     if (rel) {
       for (const u of JSON.parse(rel.includes)) used.push(u)
       used.push({ name, version: rel.version, pinned: false, approved: true, hash: rel.hash })
+      used.chars = (used.chars ?? 0) + rel.text.length
       return rel.text
     }
     const text = expand(d, row.body, [...stack, name], used)
     used.push({ name, version: row.version, pinned: false, approved: false })
+    used.chars = (used.chars ?? 0) + text.length
     return text
   })
 }

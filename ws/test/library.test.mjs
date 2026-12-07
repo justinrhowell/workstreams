@@ -232,7 +232,7 @@ test("the MCP tools", async () => {
     assert.match(refused.text, /expect_version set to the token/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "Check {{url}} twice.", expect_version: 1 })).text, /version 2/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "x", expect_version: 1 })).text, /changed since you read it/)
-    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2, token 2\.[0-9a-z.]+\) From an agent \[web\] needs: url/)
+    assert.match((await call("ws_library_find", { query: "twice" })).text, /^mcp-one \(v2\) From an agent \[web\] needs: url/)
     assert.match((await call("ws_library_find", {})).text, /code-review/)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { url: "example.test" } })).text, /Check example\.test twice\./)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { nope: "1" } })).text, /has no {{nope}}/)
@@ -587,10 +587,10 @@ test("requirement checks", () => {
   assert.deepEqual(L.parseLength("up to 50 words"), { min: 0, max: 50 })
   assert.deepEqual(L.parseLength("about 100 words"), { min: 80, max: 120 })
   assert.equal(L.parseLength("two paragraphs"), null)
-  const out = "Intro text here.\n\n| Batch | Condition | Time point |\n|---|:---:|---|\n| 1 | 25C | 3m |\n\nRisks are low."
-  const c = L.checkOutput(out, { length: "10-30 words", requires: ["table: batch | condition | time", "mention: risks", "table: Lot | Assay", "Formal tone"] })
+  const out = "Intro text here.\n\n| Task | Owner | Due date |\n|---|:---:|---|\n| 1 | Sam | Friday |\n\nRisks are low."
+  const c = L.checkOutput(out, { length: "10-30 words", requires: ["table: task | owner | due", "mention: risks", "table: Budget | Spend", "Formal tone"] })
   assert.deepEqual(c.map((x) => x.ok), [true, true, true, false, null])
-  assert.match(c[3].detail, /no table with lot, assay/)
+  assert.match(c[3].detail, /no table with budget, spend/)
   assert.equal(L.checkOutput("no tables", { requires: ["table: A"] })[0].detail, "no markdown table in the output")
   assert.equal(L.checkOutput("x", { length: "two paragraphs" })[0].ok, null)
   assert.throws(() => L.parseRequires(Array(31).fill("x")), /at most 30/)
@@ -664,7 +664,7 @@ test("test runs: the draft runs on inputs, the output and checks are kept, input
   }
 })
 
-test("the MCP tools: uses get the release with its requirements; saves are drafts; rate", async () => {
+test("the MCP tools: uses get the release; saves are drafts; rate", async () => {
   await L.savePrompt({ name: "mcp-rel", title: "M", body: "Approved {{x}}.", requires: ["mention: alpha"], length: "about 50 words" })
   await L.approvePrompt("mcp-rel")
   await L.savePrompt({ name: "mcp-rel", body: "Draft {{x}}." })

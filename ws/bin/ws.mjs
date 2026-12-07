@@ -57,7 +57,8 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                     [--length "300-500 words"] [--require "table: A | B" --require "mention: X" …]
   ws library edit <name> [same options]   save a new version (no --text/--file and nothing else: opens $EDITOR)
                                    {{> other-prompt}} includes another prompt; {{> other@3}} pins its version
-  ws library approve <name>[@N] [--note T]   make a version the release that use, go and agents get
+  ws library approve <name>[@N] [--note T] [--hash H]   make a version the release that use, go and agents get
+                                   (--hash: the draft hash show printed; refused if the text changed since)
   ws library use <name> [var=value…] [--no-copy] [--draft]   print the release with {{vars}} filled and copy it
   ws library go <name> [var=value…] [--claude|--codex|--gemini] [--draft]   edit it, then start a session here
   ws library test <name>[@N] [var=value…] [--input file …] [--release]   run the draft on sample inputs (llm in config.json)

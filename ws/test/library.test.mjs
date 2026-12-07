@@ -19,6 +19,15 @@ const sync = await import("../lib/sync.mjs")
 
 const BIN = fileURLToPath(new URL("../bin/ws.mjs", import.meta.url))
 const SAFE = { PATH: "/usr/bin:/bin", EDITOR: "false", VISUAL: "", WS_ID: "" }
+// For commands that call a server running in this process (spawnSync would block it).
+const wsAsync = (args, opts = {}) => new Promise((ok) => {
+  const c = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, ...SAFE, ...(opts.env || {}) } })
+  let stdout = "", stderr = ""
+  c.stdout.on("data", (b) => (stdout += b))
+  c.stderr.on("data", (b) => (stderr += b))
+  c.stdin.end()
+  c.on("close", (status) => ok({ status, stdout, stderr }))
+})
 const ws = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], { encoding: "utf-8", input: "", ...opts, env: { ...process.env, ...SAFE, ...(opts.env || {}) } })
 
 test("nothing opens the database until the library is used", async () => {
@@ -429,6 +438,251 @@ test("round 3: an older version's token is stale; MCP replies say archived, olde
     assert.match(await call("ws_library_get", { name: "hist", vars: { x: "a" }, use: false }), /\(archived\)[\s\S]*Two a\./)
     const tok = (await L.getPrompt("hist")).token
     assert.match(await call("ws_library_save", { name: "hist", body: "Two {{x}}.", expect_version: tok }), /No change to its text.*archived and is restored/)
+  } finally {
+    await client.close()
+  }
+})
+
+// ------------------------------------------------------------- releases, runs, feedback
+
+// A stand-in for the model endpoint: answers every chat call with a fixed reply and keeps the requests.
+async function stubModel(reply) {
+  const http = await import("node:http")
+  const seen = []
+  const server = http.createServer((req, res) => {
+    let b = ""
+    req.on("data", (c) => (b += c))
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json")
+      if (req.url.endsWith("/models")) return res.end(JSON.stringify({ data: [{ id: "stub" }] }))
+      const body = JSON.parse(b)
+      seen.push(body)
+      const r = typeof reply === "function" ? reply(body) : reply
+      res.end(JSON.stringify({ choices: [{ finish_reason: r.finish || "stop", message: { content: r.content } }] }))
+    })
+  })
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok))
+  const url = `http://127.0.0.1:${server.address().port}/v1`
+  return { url, seen, close: () => new Promise((ok) => server.close(ok)) }
+}
+
+test("a schema 1 library with data is upgraded in place", async () => {
+  const root = path.join(tmp, "v1-root")
+  await fs.mkdir(path.join(root, "library"), { recursive: true })
+  const { DatabaseSync } = await import("node:sqlite")
+  const d = new DatabaseSync(path.join(root, "library", "prompts.db"))
+  d.exec(L.MIGRATIONS[0])
+  const at = new Date().toISOString()
+  d.prepare("INSERT INTO prompts (name, title, body, version, created_at, updated_at, use_count) VALUES ('old', 'Old', 'Old {{x}} body.', 2, ?, ?, 3)").run(at, at)
+  d.prepare("INSERT INTO prompt_versions (prompt_id, version, title, body, tags, created_at) VALUES (1, 1, 'Old', 'First.', '[]', ?), (1, 2, 'Old', 'Old {{x}} body.', '[]', ?)").run(at, at)
+  d.prepare("INSERT INTO prompt_uses (prompt_id, version, used_at, via) VALUES (1, 2, ?, 'cli')").run(at)
+  d.exec("PRAGMA user_version = 1")
+  d.close()
+  const env = { WS_ROOT: root }
+  const r = ws(["library", "show", "old", "--json"], { env })
+  assert.equal(r.status, 0, r.stderr)
+  const p = JSON.parse(r.stdout)
+  assert.equal(p.version, 2)
+  assert.equal(p.uses, 3)
+  assert.deepEqual([p.length, p.requires, p.release.approved], ["", [], null])
+  assert.equal(ws(["library", "approve", "old"], { env }).status, 0)
+  assert.match(ws(["library", "history", "old"], { env }).stdout, /v2 .*✓ approved/)
+  const d2 = new DatabaseSync(path.join(root, "library", "prompts.db"))
+  assert.equal(d2.prepare("PRAGMA user_version").get().user_version, 2)
+  d2.close()
+})
+
+test("approval: uses get the release, edits stay drafts, the hash says what changed", async () => {
+  await L.savePrompt({ name: "rel-a", title: "A", body: "Version one {{x}}.", tags: ["t"] })
+  let r = await L.resolvePrompt("rel-a")
+  assert.equal(r.state, "unapproved")
+  const a1 = await L.approvePrompt("rel-a", { by: "tester", note: "ok" })
+  assert.equal(a1.changed, true)
+  assert.equal((await L.approvePrompt("rel-a")).changed, false)
+  await L.savePrompt({ name: "rel-a", body: "Version two {{x}}." })
+  r = await L.renderPrompt("rel-a", { x: "y" })
+  assert.equal(r.text, "Version one y.")
+  assert.equal(r.state, "changed")
+  assert.match(L.servedNote(r), /approved release \(version 1\); the draft \(version 2\)/)
+  assert.equal((await L.renderPrompt("rel-a", { x: "y" }, { draft: true })).text, "Version two y.")
+  assert.equal((await L.getPrompt("rel-a")).body, "Version two {{x}}.") // editing reads the draft
+  // A tag-only change isn't a change to what the prompt produces.
+  await L.savePrompt({ name: "rel-b", title: "B", body: "Same." })
+  await L.approvePrompt("rel-b")
+  await L.savePrompt({ name: "rel-b", tags: ["new"] })
+  assert.equal((await L.getPrompt("rel-b")).release.changed, false)
+  // Requirements and length are part of it.
+  await L.savePrompt({ name: "rel-b", length: "about 100 words" })
+  assert.equal((await L.getPrompt("rel-b")).release.changed, true)
+  // Approving an older version, or the version a token names; the record says who.
+  const tok = (await L.getPrompt("rel-a@1")).token
+  const back = await L.approvePrompt("rel-a", { expectVersion: tok })
+  assert.equal(back.changed, false) // v1 is already the release
+  await L.approvePrompt("rel-a@2")
+  assert.equal((await L.renderPrompt("rel-a", { x: "y" })).text, "Version two y.")
+  const h = await L.promptHistory("rel-a")
+  assert.deepEqual(h.releases.map((x) => x.version), [2, 1])
+  assert.equal(h.releases[1].by, "tester")
+  // The use records the hash of what was used.
+  const u = await L.renderPrompt("rel-a", { x: "y" })
+  await L.recordUse("rel-a", { id: u.prompt.id, created: u.prompt.created, version: u.prompt.version, hash: u.hash })
+  assert.equal((await L.promptHistory("rel-a")).recent_uses[0].hash, L.shortHash(u.hash))
+  await L.archivePrompt("rel-b")
+  await assert.rejects(L.approvePrompt("rel-b"), /archived/)
+})
+
+test("includes: filled in, pinned, frozen into a release, and checked on save", async () => {
+  await L.savePrompt({ name: "inc-tone", title: "Tone", body: "Be formal." })
+  await L.savePrompt({ name: "inc-main", title: "Main", body: "Write about {{topic}}.\n{{> inc-tone}}\n{{> inc-pin@1}}" }).catch((e) => assert.match(e.message, /inc-pin.*isn't in the library/))
+  await L.savePrompt({ name: "inc-pin", title: "Pin", body: "Pinned one {{who}}." })
+  await L.savePrompt({ name: "inc-pin", body: "Pinned two {{who}}." })
+  await L.savePrompt({ name: "inc-main", title: "Main", body: "Write about {{topic}}.\n{{> inc-tone}}\n{{> inc-pin@1}}" })
+  const p = await L.getPrompt("inc-main")
+  assert.deepEqual(p.vars.sort(), ["topic", "who"])
+  assert.deepEqual(p.includes, [{ name: "inc-tone", version: null }, { name: "inc-pin", version: 1 }])
+  assert.equal((await L.renderPrompt("inc-main", { topic: "x", who: "y" })).text, "Write about x.\nBe formal.\nPinned one y.")
+  // An approved include gives its release; the release of the includer is frozen.
+  await L.approvePrompt("inc-tone")
+  await L.savePrompt({ name: "inc-tone", body: "Be casual." })
+  assert.match((await L.renderPrompt("inc-main", { topic: "x", who: "y" })).text, /Be formal\./)
+  const a = await L.approvePrompt("inc-main")
+  assert.deepEqual(a.unapproved_includes, [])
+  await L.approvePrompt("inc-tone")
+  const after = await L.renderPrompt("inc-main", { topic: "x", who: "y" })
+  assert.match(after.text, /Be formal\./) // inc-main's release keeps the text it was approved with
+  assert.equal(after.state, "changed")
+  assert.match(L.servedNote(after), /a prompt it includes has changed/)
+  // Loops, missing versions and depth are refused.
+  await assert.rejects(L.savePrompt({ name: "inc-tone", body: "{{> inc-main}}" }), /includes itself/)
+  await assert.rejects(L.savePrompt({ name: "inc-x", title: "X", body: "{{> inc-pin@9}}" }), /no version 9/)
+  await assert.rejects(L.savePrompt({ name: "inc-self", title: "S", body: "{{> inc-self}}" }), /isn't in the library|includes itself/)
+  // Renaming or archiving an included prompt says who includes it; purging it is refused.
+  assert.deepEqual((await L.archivePrompt("inc-pin")).dependents.map((x) => x.name), ["inc-main"])
+  await assert.rejects(L.purgePrompt("inc-pin"), /included by inc-main/)
+  await L.archivePrompt("inc-pin", false)
+  const rn = await L.renamePrompt("inc-pin", "inc-pinned")
+  assert.deepEqual(rn.dependents.map((x) => x.name), ["inc-main"])
+  await assert.rejects(L.renderPrompt("inc-main", { topic: "x", who: "y" }, { draft: true }), /includes "inc-pin", which isn't in the library/)
+  assert.match((await L.getPrompt("inc-main")).release.error, /isn't in the library/)
+  await L.renamePrompt("inc-pinned", "inc-pin")
+  // {{> x}} isn't a variable.
+  assert.deepEqual(store.variablesIn("{{> a}} {{b}}"), ["b"])
+  // Markdown carries length and requirements; a folder whose prompts include each other imports in any order.
+  const dir = path.join(tmp, "inc-export")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "a-first.md"), "---\nname: inc-imp-a\ntitle: A\nlength: 10-20 words\nrequires:\n  - \"mention: zeta\"\n---\nUses {{> inc-imp-b}}\n")
+  await fs.writeFile(path.join(dir, "b-second.md"), "---\nname: inc-imp-b\ntitle: B\n---\nthe second.\n")
+  const imp = await L.importLibrary(dir)
+  assert.deepEqual(imp.errors, [])
+  assert.deepEqual(imp.added.sort(), ["inc-imp-a", "inc-imp-b"])
+  const ia = await L.getPrompt("inc-imp-a")
+  assert.equal(ia.length, "10-20 words")
+  assert.deepEqual(ia.requires, ["mention: zeta"])
+  assert.equal(ia.release.approved, null) // import never approves
+  assert.match(L.toMarkdown(ia), /length: 10-20 words[\s\S]*mention: zeta/)
+})
+
+test("requirement checks", () => {
+  assert.deepEqual(L.parseLength("300-500 words"), { min: 300, max: 500 })
+  assert.deepEqual(L.parseLength("up to 50 words"), { min: 0, max: 50 })
+  assert.deepEqual(L.parseLength("about 100 words"), { min: 80, max: 120 })
+  assert.equal(L.parseLength("two paragraphs"), null)
+  const out = "Intro text here.\n\n| Batch | Condition | Time point |\n|---|:---:|---|\n| 1 | 25C | 3m |\n\nRisks are low."
+  const c = L.checkOutput(out, { length: "10-30 words", requires: ["table: batch | condition | time", "mention: risks", "table: Lot | Assay", "Formal tone"] })
+  assert.deepEqual(c.map((x) => x.ok), [true, true, true, false, null])
+  assert.match(c[3].detail, /no table with lot, assay/)
+  assert.equal(L.checkOutput("no tables", { requires: ["table: A"] })[0].detail, "no markdown table in the output")
+  assert.equal(L.checkOutput("x", { length: "two paragraphs" })[0].ok, null)
+  assert.throws(() => L.parseRequires(Array(31).fill("x")), /at most 30/)
+})
+
+test("test runs: the draft runs on inputs, the output and checks are kept, inputs only by hash", async () => {
+  const model = await stubModel((body) => ({ content: `| Item | Owner |\n|---|---|\n| a | b |\n(${body.messages.at(-1).content.length})`, finish: body.messages.at(-1).content.includes("LONG") ? "length" : "stop" }))
+  process.env.WS_LLM_URL = model.url
+  process.env.WS_LLM_MODEL = "stub"
+  try {
+    await L.savePrompt({ name: "run-p", title: "R", body: "Summarize for {{who}}.", requires: ["table: Item | Owner", "mention: risk"], length: "up to 20 words" })
+    await L.approvePrompt("run-p")
+    await L.savePrompt({ name: "run-p", body: "Summarize briefly for {{who}}." })
+    const run = await L.testPrompt("run-p", { vars: { who: "the team" }, inputs: [{ name: "notes.txt", text: "SECRET source text" }] })
+    const sent = model.seen.at(-1).messages.at(-1).content
+    assert.match(sent, /^Summarize briefly for the team\.\n\n---\nSource: notes\.txt\n\nSECRET source text$/)
+    assert.equal(run.version, 2)
+    assert.deepEqual(run.checks.map((c) => c.ok), [true, true, false])
+    assert.equal(run.inputs[0].name, "notes.txt")
+    assert.equal(run.inputs[0].sha256.length, 64)
+    const { DatabaseSync } = await import("node:sqlite")
+    const raw = new DatabaseSync(L.DB_FILE, { readOnly: true })
+    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM prompt_runs WHERE inputs LIKE '%SECRET%'").get().n, 0)
+    raw.close()
+    const rel = await L.testPrompt("run-p", { vars: { who: "x" }, release: true })
+    assert.equal(rel.version, 1)
+    const cut = await L.testPrompt("run-p", { vars: { who: "LONG" } })
+    assert.equal(cut.checks[0].kind, "finish")
+    assert.equal(cut.checks[0].ok, false)
+    assert.deepEqual((await L.listRuns("run-p")).map((r) => r.id), [cut.id, rel.id, run.id])
+    const cmp = await L.comparePrompts(run.id, rel.id)
+    assert.equal(cmp.kind, "runs")
+    assert.ok(cmp.lines.some((l) => l.op === "+"))
+    const vs = await L.comparePrompts("run-p@1", "run-p@2")
+    assert.deepEqual(vs.lines.filter((l) => l.op !== " ").map((l) => l.op + l.line), ["-Summarize for {{who}}.", "+Summarize briefly for {{who}}."])
+    assert.match((await L.comparePrompts("run-p@release", "run-p")).a, /@release \(v1\)/)
+    // Feedback: on runs and uses, averaged per version, and a suggestion that is never saved.
+    await L.ratePrompt("run-p", 2, { run: run.id, note: "missing the risks" })
+    await assert.rejects(L.ratePrompt("run-p", 4), /hasn't been used yet/)
+    const u = await L.renderPrompt("run-p", { who: "x" })
+    await L.recordUse("run-p", { id: u.prompt.id, created: u.prompt.created, version: u.prompt.version, hash: u.hash })
+    await L.ratePrompt("run-p", 4, { note: "fine" })
+    await assert.rejects(L.ratePrompt("run-p", 6), /1 to 5/)
+    const fb = await L.promptFeedback("run-p")
+    assert.deepEqual(fb.versions, [{ version: 2, ratings: 1, average: 2 }, { version: 1, ratings: 1, average: 4 }])
+    const before = (await L.getPrompt("run-p")).version
+    const sug = await L.suggestRevision("run-p")
+    assert.equal(sug.notes, 2)
+    assert.match(model.seen.at(-1).messages.at(-1).content, /missing the risks/)
+    assert.equal((await L.getPrompt("run-p")).version, before)
+    // The CLI, on the same stub.
+    const env = { WS_LLM_URL: model.url, WS_LLM_MODEL: "stub" }
+    const input = path.join(tmp, "in.txt")
+    await fs.writeFile(input, "Some notes.")
+    const t = await wsAsync(["library", "test", "run-p", "who=x", "--input", input], { env })
+    assert.equal(t.status, 0, t.stderr)
+    assert.match(t.stdout, /✓ table: Item \| Owner[\s\S]*✗ mention: risk/)
+    assert.match(ws(["library", "runs", "run-p"]).stdout, /run \d+ +v2/)
+    assert.match(ws(["library", "diff", "run-p@1", "run-p@2"]).stdout, /-Summarize for[\s\S]*\+Summarize briefly/)
+    assert.match(ws(["library", "rate", "run-p", "5", "--run", String(run.id)]).stdout, /Rated run/)
+    assert.match(ws(["library", "feedback", "run-p"]).stdout, /v2 +5\/5/)
+    assert.match(ws(["library", "use", "run-p", "who=x", "--no-copy"]).stderr, /approved release \(version 1\)/)
+    assert.match(ws(["library", "approve", "run-p"]).stdout, /Approved run-p version 2/)
+    // No model set up: a clear refusal.
+    delete process.env.WS_LLM_URL
+    await assert.rejects(L.testPrompt("run-p", { vars: { who: "x" } }), /No model is set up/)
+  } finally {
+    delete process.env.WS_LLM_URL
+    delete process.env.WS_LLM_MODEL
+    await model.close()
+  }
+})
+
+test("the MCP tools: uses get the release with its requirements; saves are drafts; rate", async () => {
+  await L.savePrompt({ name: "mcp-rel", title: "M", body: "Approved {{x}}.", requires: ["mention: alpha"], length: "about 50 words" })
+  await L.approvePrompt("mcp-rel")
+  await L.savePrompt({ name: "mcp-rel", body: "Draft {{x}}." })
+  const client = new Client({ name: "test", version: "0" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../mcp/server.mjs", import.meta.url))], env: { ...process.env, WS_ROOT: process.env.WS_ROOT }, stderr: "pipe" }))
+  const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).content[0].text
+  try {
+    const got = await call("ws_library_get", { name: "mcp-rel", vars: { x: "a" } })
+    assert.match(got, /approved release \(version 1\)[\s\S]*length: about 50 words[\s\S]*mention: alpha[\s\S]*Approved a\./)
+    const edit = await call("ws_library_get", { name: "mcp-rel", use: false })
+    assert.match(edit, /token 2\.[\s\S]*this draft has changed since[\s\S]*Draft \{\{x\}\}\./)
+    const tok = /token (\S+)\)/.exec(edit)[1]
+    assert.match(await call("ws_library_save", { name: "mcp-rel", body: "Draft three {{x}}.", requires: ["mention: beta"], expect_version: tok }), /version 3\. Uses still get the approved version 1/)
+    assert.deepEqual((await L.getPrompt("mcp-rel")).requires, ["mention: beta"])
+    assert.match(await call("ws_library_rate", { name: "mcp-rel", rating: 3, note: "too long" }), /Rated use \d+ \(v1\)/)
+    assert.equal((await L.promptFeedback("mcp-rel")).items[0].note, "too long")
+    const plain = await call("ws_library_get", { name: "mcp-rel" })
+    assert.match(plain, /Approved \{\{x\}\}\./)
   } finally {
     await client.close()
   }

@@ -438,6 +438,22 @@ export async function callModel(cfg, ws, openItems, digest, decided = []) {
   return { model, content: choice.message?.content || "" }
 }
 
+// A plain chat call for text (the prompt library's test runs and suggested revisions): the same
+// endpoint, key, model choice and extraBody as the summarizer, credential shapes redacted first.
+export async function chatText(cfg, system, user, { maxTokens = 4000, temperature = 0.3 } = {}) {
+  const model = await chooseModel(cfg)
+  const messages = [...(system ? [{ role: "system", content: redact(system) }] : []), { role: "user", content: redact(user) }]
+  const body = { temperature, max_tokens: maxTokens, ...cfg.extraBody, model, messages }
+  for (const k of Object.keys(body)) if (body[k] === null) delete body[k]
+  const res = await fetch(`${cfg.url}/chat/completions`, { method: "POST", headers: llmHeaders(cfg, true), signal: AbortSignal.timeout(cfg.timeoutMs), body: JSON.stringify(body) })
+  await checkHttp(res, "chat/completions")
+  let d
+  try { d = await res.json() } catch { throw new Error("chat/completions returned non-JSON") }
+  const choice = d.choices?.[0]
+  if (!choice) throw new Error(`no choices: ${redact(JSON.stringify(d.error || d)).slice(0, 200)}`)
+  return { model, content: choice.message?.content || "", finish: choice.finish_reason || null }
+}
+
 // Endpoint trouble (down, loading, swapped preset) is not the job's fault: it must not
 // use up the job's attempts. Only bad model output (truncated, not JSON, empty) counts.
 export function transient(msg) {

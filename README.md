@@ -82,7 +82,7 @@ ws go --procedure site-qa url=example.com env=staging   # start a session with i
 
 ## Prompt library
 
-Prompts you reuse go in the prompt library: a SQLite database on this machine (`library/prompts.db` in the data folder). Every save keeps the earlier version, and each use is counted. `{{name}}` marks a value to fill in. Your agents reach it through the `ws_library_find`, `ws_library_get` and `ws_library_save` MCP tools, and the board has a Library tab.
+Prompts you reuse go in the prompt library: a SQLite database on this machine (`library/prompts.db` in the data folder). Every save keeps the earlier version, and each use is counted. `{{name}}` marks a value to fill in. Your agents reach it through the `ws_library_find`, `ws_library_get`, `ws_library_save` and `ws_library_rate` MCP tools, and the board has a Library tab.
 
 ```bash
 ws library add code-review --title "Code review" --tag code --text "Review {{file}} for bugs and {{focus}}."
@@ -92,6 +92,21 @@ ws library go code-review file=src/app.ts focus=races    # edit it, then start a
 ws library edit code-review --tag code,review  # a new version; with no options it opens $EDITOR
 ws library export ~/prompts && ws library import ~/prompts   # move prompts between machines as Markdown
 ```
+
+A prompt can also say what its output needs, and you can test and approve it before it is used:
+
+```bash
+ws library edit status-report --length "300-500 words" --require "table: Item | Status | Owner" --require "mention: risks"
+ws library test status-report --input notes.md # run the draft on a sample with the model in config.json; checks the requirements
+ws library diff status-report@2 status-report  # compare versions (or two test runs by id)
+ws library approve status-report               # uses, `go`, agents and Copy now get this version; later edits are drafts
+ws library rate status-report 3 --note "too long"   # rate the last use (or --run <id>); feedback lists the notes
+```
+
+- **Drafts and releases.** Once a prompt is approved, every use gets the approved text until you approve another version. Editing and testing work on the draft. A release is stored by a hash of its text, target length and requirements, and each use records the hash it got, so you can always tell which text produced an output. Approving happens on the CLI or the board, never through an agent.
+- **Includes.** `{{> tone-formal}}` puts another saved prompt in place (its approved release, else its draft); `{{> tone-formal@3}}` pins a version. A release keeps the included text as it was when approved.
+- **Requirements** are checked on test runs: `table: A | B` needs a Markdown table with those columns, `mention: x` needs the words, and anything else is listed to check by hand. A test run keeps its output and the checks, and stores the sources only by name and hash.
+- `ws library suggest <name>` drafts a revision from the notes left on a prompt. It prints it and never saves it.
 
 The database never syncs. Sync keeps it out through the clone's own `.git/info/exclude`. To share prompts between machines, export them on one and import them on the other. A prompt that already exists gets a new version only when the file differs. The library needs Node 22.13 or newer (`node:sqlite`). Nothing else in ws uses the database, so hooks and other commands keep working without it.
 
@@ -112,8 +127,8 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 |---|---|---|
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `ls`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `groups`, `merge`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
-| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act`, `ws_library_find`, `ws_library_get`, `ws_library_save` |
-| Prompt library | `ws/lib/library.mjs` | Saved prompts with versions, tags and use counts in a SQLite database on this machine: `ws library`, `ws_library_find`/`_get`/`_save`, the board's Library tab |
+| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act`, `ws_library_find`, `ws_library_get`, `ws_library_save`, `ws_library_rate` |
+| Prompt library | `ws/lib/library.mjs` | Saved prompts with versions, approved releases, includes, requirement checks, test runs and ratings in a SQLite database on this machine: `ws library`, `ws_library_find`/`_get`/`_save`/`_rate`, the board's Library tab |
 | `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it. It also says when a session doesn't look like the workstream's work: `ws review` labels that draft, and `ws review move <n> <id>` refiles the session |
 | Board | Next.js app in this folder | Local web view (above) |

@@ -133,7 +133,7 @@ const { values: opt, positionals: args } = parseArgs({
     procedure: { type: "string" },
     tag: { type: "string" }, description: { type: "string" }, file: { type: "string" },
     length: { type: "string" }, require: { type: "string", multiple: true }, input: { type: "string", multiple: true },
-    draft: { type: "boolean" }, release: { type: "boolean" }, run: { type: "string" }, use: { type: "string" },
+    draft: { type: "boolean" }, release: { type: "boolean" }, hash: { type: "string" }, run: { type: "string" }, use: { type: "string" },
     overlap: { type: "boolean" }, from: { type: "string" }, relink: { type: "boolean" }, "include-older": { type: "boolean" },
   },
 })
@@ -1199,7 +1199,7 @@ const LIB_OPTS = {
   tags: ["json", "help"], history: ["json", "help"],
   add: LIB_FIELDS, new: LIB_FIELDS, edit: LIB_FIELDS,
   use: ["no-copy", "draft", "help"], go: ["claude", "codex", "gemini", "tool", "draft", "help"],
-  approve: ["note", "json", "help"], test: ["input", "release", "json", "help"], runs: ["limit", "json", "help"], run: ["json", "help"],
+  approve: ["note", "hash", "json", "help"], test: ["input", "release", "json", "help"], runs: ["limit", "json", "help"], run: ["json", "help"],
   diff: ["json", "help"], rate: ["note", "run", "use", "help"], feedback: ["json", "help"], suggest: ["help"],
   rename: ["help"], rm: ["help"], archive: ["help"], restore: ["help"], purge: ["yes", "help"],
   export: ["all", "force", "help"], import: ["help"],
@@ -1299,7 +1299,7 @@ async function cmdLibrary(sub, rest) {
     if (opt.json) return console.log(JSON.stringify(p, null, 2))
     const head = [`${p.title}  (${p.name} v${p.version}${p.latest ? `, latest is v${p.latest}` : ""}${p.archived ? ", archived" : ""})`]
     if (p.description) head.push(p.description)
-    const meta = [p.tags.length ? `tags: ${p.tags.join(", ")}` : "", p.tool ? `tool: ${p.tool}` : "", p.vars.length ? `needs: ${p.vars.join(", ")}` : "", `used ${p.uses}×`, relWord(p.release, true)].filter(Boolean)
+    const meta = [p.tags.length ? `tags: ${p.tags.join(", ")}` : "", p.tool ? `tool: ${p.tool}` : "", p.vars.length ? `needs: ${p.vars.join(", ")}` : "", `used ${p.uses}×`, relWord(p.release, true), !p.latest && p.release.hash ? `draft ${p.release.hash}` : ""].filter(Boolean)
     const req = [p.length ? `length: ${p.length}` : "", ...p.requires.map((r) => `requires: ${r}`), ...p.includes.map((i) => `includes: ${i.name}${i.version ? `@${i.version}` : ""}`)].filter(Boolean)
     console.log(dim(`${head.join("\n")}\n${meta.join(" · ")}${req.length ? `\n${req.join("\n")}` : ""}${p.release.error ? `\n✗ ${p.release.error}` : ""}\n`))
     return console.log(p.body)
@@ -1370,6 +1370,7 @@ async function cmdLibrary(sub, rest) {
       await keepDraft(L, name, fields.body, e, "Under a free name")
     }
     const p = await L.getPrompt(name)
+    if (r.includedBy?.length) console.log(`Note: ${r.includedBy.join(", ")} include a prompt by this name, and now include this one.`)
     return console.log(`Saved ${name} (version ${r.version})${p.vars.length ? `; it needs ${p.vars.join(", ")}` : ""}. ws library use ${name}${p.vars.map((v) => ` ${v}=…`).join("")}`)
   }
   if (sub === "use") {
@@ -1402,7 +1403,8 @@ async function cmdLibrary(sub, rest) {
     return launch(t, launchArgv(t, edited, { title: prompt.title }), cwd, env)
   }
   if (sub === "approve") {
-    const r = await L.approvePrompt(nameArg(), { note: typeof opt.note === "string" ? opt.note : "" })
+    if (opt.hash === true) die("--hash needs the hash ws library show printed")
+    const r = await L.approvePrompt(nameArg(), { note: typeof opt.note === "string" ? opt.note : "", expectHash: typeof opt.hash === "string" ? opt.hash : undefined })
     if (opt.json) return console.log(JSON.stringify(r, null, 2))
     if (!r.changed) return console.log(`${r.name} version ${r.version} is already the approved release (${r.hash}).`)
     console.log(`Approved ${r.name} version ${r.version} (${r.hash}). use, go and agents now get this text${r.latest !== r.version ? `; the draft is version ${r.latest}` : ""}.`)
@@ -1411,6 +1413,7 @@ async function cmdLibrary(sub, rest) {
   }
   if (sub === "test") {
     const name = nameArg()
+    if (opt.release && /@\d+$/.test(name)) die("ws library test runs the release or a version, not both: leave out --release or the @N")
     const inputs = []
     for (const f of opt.input || []) {
       if (f === "-" ) inputs.push({ name: "stdin", text: await readStdin() })
@@ -1508,6 +1511,8 @@ async function cmdLibrary(sub, rest) {
     const r = await L.exportLibrary(dir, { all: !!opt.all, force: !!opt.force })
     console.log(`Wrote ${r.written.length} prompt${r.written.length === 1 ? "" : "s"} to ${store.tildify(dir)}${r.same.length ? ` (${r.same.length} already up to date)` : ""}.`)
     if (r.skipped.length) { console.log(`Not replaced (the file there differs; --force replaces it): ${r.skipped.join(", ")}`); process.exitCode = 1 }
+    if (r.pinned.length) console.log(`Pinned to an older version, which an import can't reproduce (only the latest text travels; versions start again at 1): ${r.pinned.map((x) => `${x.name} → ${x.include}`).join(", ")}`)
+    console.log(dim("Approvals, test runs, ratings and earlier versions stay on this machine; approve again after an import."))
     return
   }
   if (sub === "import") {

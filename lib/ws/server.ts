@@ -273,6 +273,7 @@ export type LibraryPrompt = {
   token: string; vars: string[]; created: string; updated: string; archived: string | null; uses: number; last_used: string | null
   length: string; requires: string[]; includes: { name: string; version: number | null }[]; release: ReleaseStatus
   body?: string; excerpt?: string; latest?: number
+  release_vars?: string[] // the approved release's {{vars}}, which a use fills in
 }
 export type Check = { requirement: string; kind: string; ok: boolean | null; detail: string }
 export type LibraryRun = {
@@ -306,7 +307,9 @@ export async function libraryData(q: string, tag: string, archived = false) {
 export type Library = Awaited<ReturnType<typeof libraryData>>
 
 export async function libraryPrompt(name: string) {
-  return (await library.getPrompt(text(name, "name"))) as LibraryPrompt
+  const p = (await library.getPrompt(text(name, "name"))) as LibraryPrompt
+  if (p.release.approved) p.release_vars = (await library.resolvePrompt(p.name)).prompt.vars as string[]
+  return p
 }
 
 // Versions, releases, uses, test runs and ratings of one prompt, for its panel.
@@ -356,7 +359,9 @@ export async function libraryAction(body: any) {
     // The version the panel shows, named by its token, so what is approved is what was read.
     if (typeof body.token !== "string") throw new Error("token is required to approve")
     const note = typeof body.note === "string" ? body.note : ""
-    return library.approvePrompt(name, { expectVersion: body.token, note }) as Promise<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>
+    // The hash the panel showed: if an included prompt changed since, the approval is refused.
+    const expectHash = typeof body.hash === "string" ? body.hash : undefined
+    return library.approvePrompt(name, { expectVersion: body.token, expectHash, note }) as Promise<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>
   }
   if (body.action === "test") {
     const vars = Object.create(null)

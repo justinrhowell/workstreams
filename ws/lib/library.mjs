@@ -41,6 +41,7 @@ const MAX_TAGS = 20
 const MAX_REQUIRES = 30
 const MAX_DEPTH = 6
 const MAX_INPUT = 400_000
+const MAX_FILLED = 400_000 // a prompt with its includes filled in
 
 export const MIGRATIONS = [
   // 1: the first schema
@@ -388,7 +389,9 @@ export const includesIn = (body) => [...String(body ?? "").matchAll(INCLUDE_RE)]
 // approved release (frozen text), else its draft; a pinned one gives that version.
 // used collects what was included, for the release record.
 function expand(d, body, stack, used) {
+  let grown = 0
   return String(body).replace(INCLUDE_RE, (m, name, ver) => {
+    if ((grown += 1) > 200) throw new Error(`"${stack[0]}" has more than 200 includes`)
     if (stack.includes(name)) throw new Error(`"${stack[0]}" includes itself: ${[...stack, name].join(" → ")}`)
     if (stack.length >= MAX_DEPTH) throw new Error(`Includes go more than ${MAX_DEPTH} deep at "${name}" (${stack.join(" → ")})`)
     const row = rowOf(d, name)
@@ -419,8 +422,15 @@ export const shortHash = (h) => (h ? String(h).slice(0, 12) : null)
 function resolveVersion(d, name, v) {
   const used = []
   const text = expand(d, v.body, [name], used)
+  if (text.length > MAX_FILLED) throw new Error(`"${name}" comes to ${text.length} characters with its includes filled in; the most is ${MAX_FILLED}`)
   const requires = JSON.parse(v.requires || "[]")
   return { text, length: v.length || "", requires, includes: used, hash: hashOf({ text, length: v.length, requires }) }
+}
+
+// "{{>" that isn't a well-formed include would be sent as literal text: refuse it.
+function checkIncludeSyntax(body) {
+  const bad = String(body).match(/{{>[^}]*}}/g)?.find((m) => !new RegExp(`^${INCLUDE_RE.source}$`).test(m))
+  if (bad) throw new Error(`${bad} isn't an include: write {{> prompt-name}} or {{> prompt-name@3}} (lowercase name, digits for the version)`)
 }
 
 // Includes are followed through drafts too (not only releases), so a loop that a release would hide
@@ -597,6 +607,7 @@ export async function savePrompt({ name, title, description, body, tags, tool, l
       if (create === false) throw noPrompt(d, name)
       if (expect && expect.version !== 0) throw new Error(`No prompt "${name}" any more; it can't be at version ${expect.version}`)
       if (!f.body) throw new Error(`A new prompt needs a body`)
+      checkIncludeSyntax(f.body)
       checkLoops(d, name, f.body)
       resolveVersion(d, name, { body: f.body }) // an include that is missing, loops or names no version is refused
       const ttl = f.title || name
@@ -606,7 +617,9 @@ export async function savePrompt({ name, title, description, body, tags, tool, l
       for (const tag of t || []) d.prepare("INSERT INTO prompt_tags (prompt_id, tag) VALUES (?, ?)").run(id, tag)
       d.prepare("INSERT INTO prompt_versions (prompt_id, version, title, description, body, tool, tags, created_at, length, requires) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(id, ttl, f.description || "", f.body, f.tool || null, JSON.stringify(t || []), at, f.length || "", req)
-      return { name, version: 1, created: true, changed: true }
+      // Prompts that included a prompt by this name (since renamed or purged) now include this one.
+      const includedBy = dependentsOf(d, name).map((p) => p.name)
+      return { name, version: 1, created: true, changed: true, ...(includedBy.length ? { includedBy } : {}) }
     }
     if (create === true) throw new Error(`A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
     if (expect && ((expect.created !== null && expect.created !== Date.parse(row.created_at)) || (expect.id !== null && expect.id !== Number(row.id)))) {
@@ -623,7 +636,7 @@ export async function savePrompt({ name, title, description, body, tags, tool, l
     }
     const same = next.title === row.title && next.description === row.description && next.body === row.body && (next.tool || null) === (row.tool || null) && JSON.stringify(next.tags) === JSON.stringify(curTags)
       && next.length === (row.length || "") && next.requires === (row.requires || "[]")
-    if (next.body !== row.body) { checkLoops(d, name, next.body); resolveVersion(d, name, { body: next.body }) }
+    if (next.body !== row.body) { checkIncludeSyntax(next.body); checkLoops(d, name, next.body); resolveVersion(d, name, { body: next.body }) }
     if (same && !row.archived_at) return { name, version: row.version, created: false, changed: false }
     const version = same ? row.version : row.version + 1
     d.prepare("UPDATE prompts SET title = ?, description = ?, body = ?, tool = ?, version = ?, updated_at = ?, archived_at = NULL, length = ?, requires = ? WHERE id = ?")
@@ -767,7 +780,9 @@ export function approver() {
 // Approve a version (the current one, name@N, or the version a token names) as the release uses
 // get. Its text is stored with includes filled in, so the release reads the same however the
 // included prompts change later. Approving what is already the release changes nothing.
-export async function approvePrompt(ref, { expectVersion, by = approver(), note = "" } = {}) {
+// expectHash: the hash the person was shown (12 or more characters). Approval is refused when the
+// text it resolves to now differs, e.g. an included prompt changed after it was read or tested.
+export async function approvePrompt(ref, { expectVersion, expectHash, by = approver(), note = "" } = {}) {
   const d = await openLibrary()
   const r = parseRef(ref)
   const expect = expectVersion === undefined || expectVersion === null ? null : parseToken(expectVersion)
@@ -785,6 +800,10 @@ export async function approvePrompt(ref, { expectVersion, by = approver(), note 
     const v = version === row.version ? row : versionRow(d, row.id, version)
     if (!v) throw new Error(`"${r.name}" has no version ${version} (it is at version ${row.version})`)
     const res = resolveVersion(d, row.name, v)
+    if (expectHash && !res.hash.startsWith(String(expectHash).toLowerCase())) {
+      throw new Error(`"${r.name}" version ${version} now reads differently from what you were shown (hash ${shortHash(res.hash)}, not ${String(expectHash).slice(0, 12)}): a prompt it includes changed. Look at it again, then approve.`)
+    }
+    if (expectHash !== undefined && expectHash !== null && String(expectHash).length < 12) throw new Error("A hash to approve against is at least 12 characters")
     const cur = releaseRow(d, row.id)
     if (cur && cur.hash === res.hash && cur.version === version) return { name: r.name, version, hash: shortHash(res.hash), changed: false, unapproved_includes: [] }
     d.prepare("INSERT INTO prompt_releases (prompt_id, version, hash, text, length, requires, includes, approved_at, approved_by, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -1014,17 +1033,21 @@ export async function exportLibrary(dir, { all = false, force = false } = {}) {
   const d = await openLibrary()
   await fs.mkdir(dir, { recursive: true })
   const rows = d.prepare(`SELECT name FROM prompts ${all ? "" : "WHERE archived_at IS NULL"} ORDER BY name`).all()
-  const written = [], same = [], skipped = []
+  const written = [], same = [], skipped = [], pinned = []
   for (const { name } of rows) {
     const file = path.join(dir, `${name}.md`)
-    const text = toMarkdown(await getPrompt(name))
+    const p = await getPrompt(name)
+    // Only the latest text travels, and an import numbers versions from 1: a pin to any other
+    // version would point at different text (or nothing) on the other machine.
+    for (const i of p.includes) if (i.version && i.version !== rowOf(d, i.name)?.version) pinned.push({ name, include: `${i.name}@${i.version}` })
+    const text = toMarkdown(p)
     const cur = await store.readText(file)
     if (cur === text) { same.push(name); continue }
     if (cur !== null && !force) { skipped.push(name); continue }
     await store.writeFileAtomic(file, text)
     written.push(name)
   }
-  return { dir, written, same, skipped }
+  return { dir, written, same, skipped, pinned }
 }
 
 // Read prompts from a markdown file or every .md file in a folder. The name comes from the

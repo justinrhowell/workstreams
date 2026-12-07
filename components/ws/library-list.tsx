@@ -133,15 +133,20 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
 
   // Only values the prompt shown asks for (a var removed in an edit is dropped), read as own
   // keys, so a var named like an object built-in ({{constructor}}) starts empty.
+  // The draft and the release can take different {{vars}}: show both, send each the ones it takes.
   const valueOf = (v: string) => (Object.hasOwn(vars, v) ? vars[v] : "")
-  const missing = p.vars.filter((v) => !valueOf(v).length)
-  const filled = () => Object.fromEntries(p!.vars.map((v) => [v, valueOf(v)]))
   const rel = p.release
   const status = statusOf(p)
   const draftDiffers = !!rel.approved && !!rel.changed
+  const relVars = p.release_vars || p.vars
+  const allVars = [...new Set([...p.vars, ...relVars])]
+  const varsFor = (draft: boolean) => (draft || !rel.approved ? p.vars : relVars)
+  const missingFor = (draft: boolean) => varsFor(draft).filter((v) => !valueOf(v).length)
+  const filledFor = (draft: boolean) => Object.fromEntries(varsFor(draft).map((v) => [v, valueOf(v)]))
+  const missing = missingFor(useDraft)
   async function copy() {
     try {
-      const r = await api.libraryAct<{ text: string; version: number; note: string }>({ action: "use", name, vars: filled(), draft: useDraft })
+      const r = await api.libraryAct<{ text: string; version: number; note: string }>({ action: "use", name, vars: filledFor(useDraft), draft: useDraft })
       await navigator.clipboard.writeText(r.text)
       toast.success(`Copied version ${r.version}`, r.note ? { description: r.note } : undefined)
       read()
@@ -150,7 +155,7 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
   }
   async function approve() {
     try {
-      const r = await api.libraryAct<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>({ action: "approve", name, token: p!.token })
+      const r = await api.libraryAct<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>({ action: "approve", name, token: p!.token, hash: p!.release.hash })
       toast.success(r.changed ? `Approved version ${r.version}` : `Version ${r.version} is already approved`, {
         description: r.unapproved_includes.length ? `Included drafts frozen into it: ${r.unapproved_includes.join(", ")}` : `Uses now get this text · ${r.hash}`,
       })
@@ -185,9 +190,9 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
         </dl>
       )}
       <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-3 font-mono text-xs leading-relaxed" aria-label={`Draft, version ${p.version}`}>{p.body}</pre>
-      {p.vars.length > 0 && (
+      {allVars.length > 0 && (
         <div className="grid gap-2 sm:grid-cols-2">
-          {p.vars.map((v) => (
+          {allVars.map((v) => (
             <label key={v} className="flex items-center gap-2 text-xs">
               <span className="w-24 shrink-0 truncate font-mono text-muted-foreground">{v}</span>
               <Input className="h-7" value={valueOf(v)} onChange={(e) => setVars({ ...vars, [v]: e.target.value })} />
@@ -217,7 +222,7 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
         ))}
         <span className="ml-auto self-center text-xs text-muted-foreground">Terminal: <code>ws library go {name}{p.vars.map((v) => ` ${v}=…`).join("")}</code></span>
       </div>
-      {section === "test" && <TestPanel p={p} detail={detail} vars={filled()} missing={missing} onRan={read} />}
+      {section === "test" && <TestPanel p={p} detail={detail} varsFor={filledFor} missingFor={missingFor} onRan={read} />}
       {section === "versions" && <VersionsPanel p={p} detail={detail} />}
       {section === "feedback" && <FeedbackPanel p={p} detail={detail} onRated={read} />}
     </div>
@@ -262,7 +267,8 @@ function Diff({ lines }: { lines: LibraryCompare["lines"] }) {
 
 // Run the draft (or the release) on pasted sources with the model in config.json; keep each run,
 // rate it, and compare two side by side.
-function TestPanel({ p, detail, vars, missing, onRan }: { p: LibraryPrompt; detail: LibraryDetail; vars: Record<string, string>; missing: string[]; onRan: () => void }) {
+function TestPanel({ p, detail, varsFor, missingFor, onRan }: { p: LibraryPrompt; detail: LibraryDetail; varsFor: (draft: boolean) => Record<string, string>; missingFor: (draft: boolean) => string[]; onRan: () => void }) {
+  const missing = missingFor(true), missingRel = missingFor(false)
   const [sources, setSources] = useState([{ name: "", text: "" }])
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState<LibraryRun | null>(null)
@@ -271,7 +277,7 @@ function TestPanel({ p, detail, vars, missing, onRan }: { p: LibraryPrompt; deta
   async function run(release: boolean) {
     setBusy(true)
     try {
-      const r = await api.libraryAct<LibraryRun>({ action: "test", name: p.name, vars, inputs: sources, release })
+      const r = await api.libraryAct<LibraryRun>({ action: "test", name: p.name, vars: varsFor(!release), inputs: sources, release })
       setOpen(r)
       onRan()
     } catch (e) { toast.error(errorText(e)) } finally { setBusy(false) }
@@ -308,7 +314,7 @@ function TestPanel({ p, detail, vars, missing, onRan }: { p: LibraryPrompt; deta
             {busy ? "Running…" : `Run draft v${p.version}`}
           </Button>
           {p.release.approved && p.release.changed && (
-            <Button size="sm" variant="outline" onClick={() => run(true)} disabled={busy || !detail.model || missing.length > 0}>Run approved v{p.release.approved.version}</Button>
+            <Button size="sm" variant="outline" onClick={() => run(true)} disabled={busy || !detail.model || missingRel.length > 0} title={missingRel.length ? `Fill in ${missingRel.join(", ")} above` : undefined}>Run approved v{p.release.approved.version}</Button>
           )}
         </div>
       </div>

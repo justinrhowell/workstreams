@@ -673,7 +673,7 @@ test("the MCP tools: uses get the release with its requirements; saves are draft
   const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).content[0].text
   try {
     const got = await call("ws_library_get", { name: "mcp-rel", vars: { x: "a" } })
-    assert.match(got, /approved release \(version 1\)[\s\S]*length: about 50 words[\s\S]*mention: alpha[\s\S]*Approved a\./)
+    assert.match(got, /approved release \(version 1\)[\s\S]*Approved a\./)
     const edit = await call("ws_library_get", { name: "mcp-rel", use: false })
     assert.match(edit, /token 2\.[\s\S]*this draft has changed since[\s\S]*Draft \{\{x\}\}\./)
     const tok = /token (\S+)\)/.exec(edit)[1]
@@ -683,6 +683,52 @@ test("the MCP tools: uses get the release with its requirements; saves are draft
     assert.equal((await L.promptFeedback("mcp-rel")).items[0].note, "too long")
     const plain = await call("ws_library_get", { name: "mcp-rel" })
     assert.match(plain, /Approved \{\{x\}\}\./)
+  } finally {
+    await client.close()
+  }
+})
+
+test("review round 1: approve by hash, size cap, include syntax, export pins, MCP edit reads", async () => {
+  // An include that changed after the parent was read is refused at approval.
+  await L.savePrompt({ name: "r1-inc", title: "I", body: "Reviewed text." })
+  await L.savePrompt({ name: "r1-top", title: "T", body: "Top {{> r1-inc}}" })
+  const seen = (await L.getPrompt("r1-top")).release.hash
+  await L.savePrompt({ name: "r1-inc", body: "Changed after review." })
+  await assert.rejects(L.approvePrompt("r1-top", { expectHash: seen }), /reads differently/)
+  const now = (await L.getPrompt("r1-top")).release.hash
+  assert.equal((await L.approvePrompt("r1-top", { expectHash: now })).changed, true)
+  assert.match(ws(["library", "approve", "r1-top", "--hash", "short"]).stderr, /at least 12|reads differently/)
+  // Filled-in size is capped.
+  await L.savePrompt({ name: "r1-big", title: "B", body: "x".repeat(150_000) })
+  await assert.rejects(L.savePrompt({ name: "r1-bigger", title: "B", body: "{{> r1-big}} {{> r1-big}} {{> r1-big}}" }), /the most is 400000/)
+  // A malformed include is refused, not sent as text.
+  await assert.rejects(L.savePrompt({ name: "r1-bad", title: "B", body: "{{> Tone}}" }), /isn't an include/)
+  await assert.rejects(L.savePrompt({ name: "r1-bad", title: "B", body: "{{>x@v2}}" }), /isn't an include/)
+  // Taking a name others include says so.
+  await L.savePrompt({ name: "r1-dep", title: "D", body: "Uses {{> r1-gone}}" }).catch(() => {})
+  await L.savePrompt({ name: "r1-old", title: "O", body: "Old." })
+  await L.savePrompt({ name: "r1-dep", title: "D", body: "Uses {{> r1-old}}" })
+  await L.renamePrompt("r1-old", "r1-older")
+  assert.deepEqual((await L.savePrompt({ name: "r1-old", title: "N", body: "New." })).includedBy, ["r1-dep"])
+  // Export names pins to older versions.
+  await L.savePrompt({ name: "r1-pin", title: "P", body: "{{> r1-inc@1}}" })
+  const ex = await L.exportLibrary(path.join(tmp, "r1-export"))
+  assert.deepEqual(ex.pinned.filter((x) => x.name.startsWith("r1-")), [{ name: "r1-pin", include: "r1-inc@1" }])
+  // MCP: use: false with values fills the draft; a use reply carries no token but a use id.
+  await L.savePrompt({ name: "r1-m", title: "M", body: "Release {{x}} {{> r1-inc}}" })
+  await L.approvePrompt("r1-m")
+  await L.savePrompt({ name: "r1-m", body: "Draft {{x}} {{> r1-inc}}" })
+  const client = new Client({ name: "test", version: "0" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../mcp/server.mjs", import.meta.url))], env: { ...process.env, WS_ROOT: process.env.WS_ROOT }, stderr: "pipe" }))
+  const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).content[0].text
+  try {
+    assert.match(await call("ws_library_get", { name: "r1-m", vars: { x: "a" }, use: false }), /Draft a Changed after review\./)
+    const used = await call("ws_library_get", { name: "r1-m", vars: { x: "a" } })
+    assert.match(used, /Release a/)
+    assert.doesNotMatch(used, /token/)
+    assert.doesNotMatch(used, /length:|Output requirements/)
+    const id = Number(/use (\d+);/.exec(used)[1])
+    assert.match(await call("ws_library_rate", { name: "r1-m", rating: 2, use: id }), new RegExp(`Rated use ${id} `))
   } finally {
     await client.close()
   }

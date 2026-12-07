@@ -494,7 +494,8 @@ const mcpWhere = async () => {
   if (!wsId || !store.ID_RE.test(wsId)) return null
   try { return store.mergedInto(await store.listWorkstreams({ logs: false }), wsId) || wsId } catch { return wsId }
 }
-// The target length and requirements, for the agent writing the output.
+// The target length and requirements, shown when reading a prompt to change it. A use doesn't get
+// them: they are checks on the output (ws library test), and an agent sees what a test run sees.
 const reqs = (p) => (p.length || p.requires?.length ? `\n  Output requirements:${p.length ? `\n  - length: ${p.length}` : ""}${(p.requires || []).map((r) => `\n  - ${r}`).join("")}` : "")
 const fmtPrompt = (p) => `${p.name} (v${p.version}${p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
 
@@ -522,7 +523,7 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Get a saved prompt",
-    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). A use gets the prompt's approved release (or its draft when it has never been approved), with any included prompts filled in, and is recorded. With use: false it returns the latest draft as written, with the token ws_library_save needs to change it.",
+    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). A use gets the prompt's approved release (or its draft when it has never been approved), with any included prompts filled in, and is recorded; don't save that text back. To change a prompt, call with use: false: that returns the latest draft as written, with the token ws_library_save needs.",
     inputSchema: {
       name: promptName,
       version: z.number().int().positive().optional().describe("An earlier version (default: the current one)"),
@@ -539,11 +540,14 @@ server.registerTool(
       return text(`${fmtPrompt(p)}${notes(p)}${rel}${reqs(p)}\n\n${p.body}`)
     }
     const values = Object.assign(Object.create(null), vars || {})
-    const r = filled ? await L.renderPrompt(name, values, { version }) : await L.resolvePrompt(name, { version })
-    if (use !== false) await L.recordUse(r.prompt.name, { via: "mcp", workstream: await mcpWhere(), version: r.prompt.version, id: r.prompt.id, created: r.prompt.created, hash: r.hash })
+    // use: false with values fills in the draft, as the same call without values shows it.
+    const opts = { version, draft: use === false }
+    const r = filled ? await L.renderPrompt(name, values, opts) : await L.resolvePrompt(name, opts)
+    const rec = use !== false ? await L.recordUse(r.prompt.name, { via: "mcp", workstream: await mcpWhere(), version: r.prompt.version, id: r.prompt.id, created: r.prompt.created, hash: r.hash }) : null
     const served = L.servedNote(r)
-    const p = { ...r.prompt, latest: r.prompt.version !== r.prompt.latest ? r.prompt.latest : undefined }
-    return text(`${fmtPrompt(p)}${notes(p)}${served ? `\n  (${served})` : ""}${reqs(r.prompt)}\n\n${r.text}`)
+    // No token here: this text has includes filled in, and saving it back would flatten them.
+    const p = { ...r.prompt, token: undefined, latest: r.prompt.version !== r.prompt.latest ? r.prompt.latest : undefined }
+    return text(`${fmtPrompt(p)}${notes(p)}${served ? `\n  (${served})` : ""}${rec ? `\n  (use ${rec.use}; ws_library_rate takes it)` : ""}\n\n${r.text}`)
   }),
 )
 
@@ -586,16 +590,17 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Rate a saved prompt's output",
-    description: "Record the user's rating (1-5) and note on what a saved prompt produced, against its latest use. Only when the user gives feedback on that output; the note should say what to change in the prompt, in the user's words, and never quote source material.",
+    description: "Record the user's rating (1-5) and note on what a saved prompt produced. Only when the user gives feedback on that output; the note should say what to change in the prompt, in the user's words, and never quote source material. Pass the use id ws_library_get returned.",
     inputSchema: {
       name: promptName,
+      use: z.number().int().positive().optional().describe("The use id ws_library_get returned (default: the prompt's latest use from anywhere)"),
       rating: z.number().int().min(1).max(5).describe("1 (poor) to 5 (exactly right)"),
       note: z.string().max(1000).optional().describe("What was wrong or right, as the user put it"),
     },
   },
-  safe(async ({ name, rating, note }) => {
+  safe(async ({ name, rating, note, use }) => {
     const L = await library()
-    const r = await L.ratePrompt(name, rating, { note })
+    const r = await L.ratePrompt(name, rating, { note, use })
     return text(`Rated use ${r.use} (v${r.version}) of ${name}: ${r.rating}/5.`)
   }),
 )

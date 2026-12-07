@@ -1,8 +1,8 @@
 "use client"
 
-import type { Board, Detail, Library, LibraryPrompt, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
+import type { Board, Check, Detail, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
 
-export type { Board, Detail, Library, LibraryPrompt, SearchHit, SearchResult, Waiting }
+export type { Board, Check, Detail, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting }
 export type Workstream = Board["workstreams"][number]
 export type InboxRow = { session: string; tool: string; title: string; cwd: string; day: string; turns: number | null; files: number; suggestions: string[] }
 export type Proposal = Detail["proposals"][number]
@@ -34,6 +34,9 @@ export const api = {
   reviewAct: (body: Record<string, unknown>) => call("/api/review", body),
   library: (q: string, tag: string, archived = false) => call<Library>(`/api/library?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}${archived ? "&archived=1" : ""}`),
   libraryPrompt: (name: string) => call<LibraryPrompt>(`/api/library?name=${encodeURIComponent(name)}`),
+  libraryDetail: (name: string) => call<LibraryDetail>(`/api/library?detail=${encodeURIComponent(name)}`),
+  libraryRun: (id: number) => call<LibraryRun>(`/api/library?run=${id}`),
+  libraryCompare: (a: string, b: string) => call<LibraryCompare>(`/api/library?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
   libraryAct: <T = unknown>(body: Record<string, unknown>) => call<T>("/api/library", body),
 }
 

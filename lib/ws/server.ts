@@ -264,10 +264,37 @@ export async function reviewAction(body: any) {
 // so a write here marks nothing dirty and starts no sync. Its option objects are typed from JS
 // defaults, which TypeScript reads too narrowly; the shapes that leave here are typed below.
 const library: any = libraryModule
+export type ReleaseStatus = {
+  approved: { version: number; hash: string; at: string; by: string | null; note: string } | null
+  hash: string | null; changed: boolean | null; error: string | null
+}
 export type LibraryPrompt = {
   name: string; title: string; description: string; tags: string[]; tool: string | null; version: number
   token: string; vars: string[]; created: string; updated: string; archived: string | null; uses: number; last_used: string | null
+  length: string; requires: string[]; includes: { name: string; version: number | null }[]; release: ReleaseStatus
   body?: string; excerpt?: string; latest?: number
+  release_vars?: string[] // the approved release's {{vars}}, which a use fills in
+}
+export type Check = { requirement: string; kind: string; ok: boolean | null; detail: string }
+export type LibraryRun = {
+  id: number; name: string; version: number; hash: string; model: string | null; at: string
+  inputs: { name: string; chars: number; sha256: string }[]; vars: Record<string, string>
+  output?: string; excerpt?: string; finish: string | null; checks: Check[]; rating: number | null; note: string | null
+}
+export type LibraryDetail = {
+  history: {
+    name: string; version: number; uses: number; release: ReleaseStatus
+    versions: { version: number; at: string; title: string; changed: string[]; chars: number; approved: boolean }[]
+    releases: { version: number; hash: string; at: string; by: string | null; note: string }[]
+    recent_uses: { id: number; at: string; via: string; workstream: string | null; tool: string | null; version: number; hash: string | null; rating: number | null; note: string | null }[]
+  }
+  runs: LibraryRun[]
+  feedback: { versions: { version: number; ratings: number; average: number }[]; items: { kind: string; id: number; version: number; rating: number | null; note: string | null; at: string }[] }
+  model: boolean
+}
+export type LibraryCompare = {
+  kind: "versions" | "runs"; a: string | LibraryRun; b: string | LibraryRun
+  fields?: { field: string; a: unknown; b: unknown }[]; lines: { op: " " | "-" | "+"; line: string }[]
 }
 
 export async function libraryData(q: string, tag: string, archived = false) {
@@ -280,7 +307,25 @@ export async function libraryData(q: string, tag: string, archived = false) {
 export type Library = Awaited<ReturnType<typeof libraryData>>
 
 export async function libraryPrompt(name: string) {
-  return (await library.getPrompt(text(name, "name"))) as LibraryPrompt
+  const p = (await library.getPrompt(text(name, "name"))) as LibraryPrompt
+  if (p.release.approved) p.release_vars = (await library.resolvePrompt(p.name)).prompt.vars as string[]
+  return p
+}
+
+// Versions, releases, uses, test runs and ratings of one prompt, for its panel.
+export async function libraryDetail(name: string) {
+  const n = text(name, "name")
+  const [history, runs, feedback] = await Promise.all([library.promptHistory(n), library.listRuns(n, { limit: 30 }), library.promptFeedback(n)])
+  return { history, runs, feedback, model: !!(await summarize.llmConfig()) } as LibraryDetail
+}
+
+export async function libraryRun(id: string) {
+  if (!/^\d+$/.test(id)) throw new Error("run must be a number")
+  return (await library.getRun(Number(id))) as LibraryRun
+}
+
+export async function libraryCompare(a: string, b: string) {
+  return (await library.comparePrompts(text(a, "a"), text(b, "b"))) as LibraryCompare
 }
 
 export async function libraryAction(body: any) {
@@ -293,6 +338,8 @@ export async function libraryAction(body: any) {
       body: typeof body.body === "string" ? body.body : undefined,
       tags: Array.isArray(body.tags) || typeof body.tags === "string" ? body.tags : undefined,
       tool: typeof body.tool === "string" ? body.tool : undefined,
+      length: typeof body.length === "string" ? body.length : undefined,
+      requires: Array.isArray(body.requires) ? body.requires.map(String) : typeof body.requires === "string" ? body.requires : undefined,
     }
     // A new prompt says so; a change names the version it was based on, so an edit made
     // meanwhile (from the CLI or an agent) is never overwritten unseen.
@@ -303,11 +350,31 @@ export async function libraryAction(body: any) {
   if (body.action === "use") {
     const vars = Object.create(null)
     for (const [k, v] of Object.entries(body.vars && typeof body.vars === "object" ? body.vars : {})) vars[k] = String(v)
-    // The version the panel shows, so what is copied is what was read.
-    const version = Number.isInteger(body.version) ? body.version : undefined
-    const { prompt, text: out } = await library.renderPrompt(name, vars, { version })
-    await library.recordUse(prompt.name, { via: "board", version: prompt.version, id: prompt.id, created: prompt.created })
-    return { text: out as string }
+    // A use gets the approved release (what the panel says Copy gives), or the draft when asked.
+    const r = await library.renderPrompt(name, vars, { draft: body.draft === true })
+    await library.recordUse(r.prompt.name, { via: "board", version: r.prompt.version, id: r.prompt.id, created: r.prompt.created, hash: r.hash })
+    return { text: r.text as string, version: r.prompt.version as number, note: library.servedNote(r) as string }
+  }
+  if (body.action === "approve") {
+    // The version the panel shows, named by its token, so what is approved is what was read.
+    if (typeof body.token !== "string") throw new Error("token is required to approve")
+    const note = typeof body.note === "string" ? body.note : ""
+    // The hash the panel showed: if an included prompt changed since, the approval is refused.
+    if (typeof body.hash !== "string") throw new Error("hash is required to approve (the draft hash the panel shows)")
+    const expectHash = body.hash
+    return library.approvePrompt(name, { expectVersion: body.token, expectHash, note }) as Promise<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>
+  }
+  if (body.action === "test") {
+    const vars = Object.create(null)
+    for (const [k, v] of Object.entries(body.vars && typeof body.vars === "object" ? body.vars : {})) vars[k] = String(v)
+    const inputs = (Array.isArray(body.inputs) ? body.inputs : [])
+      .filter((i: any) => i && typeof i.text === "string" && i.text.trim())
+      .map((i: any, n: number) => ({ name: typeof i.name === "string" && i.name.trim() ? i.name : `source ${n + 1}`, text: i.text }))
+    return library.testPrompt(name, { vars, inputs, release: body.release === true }) as Promise<LibraryRun>
+  }
+  if (body.action === "rate") {
+    const id = (v: unknown) => (Number.isInteger(v) ? (v as number) : undefined)
+    return library.ratePrompt(name, body.rating, { note: typeof body.note === "string" ? body.note : undefined, run: id(body.run), use: id(body.use) })
   }
   if (body.action === "archive") return library.archivePrompt(name, true)
   if (body.action === "restore") return library.archivePrompt(name, false)

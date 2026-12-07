@@ -494,7 +494,10 @@ const mcpWhere = async () => {
   if (!wsId || !store.ID_RE.test(wsId)) return null
   try { return store.mergedInto(await store.listWorkstreams({ logs: false }), wsId) || wsId } catch { return wsId }
 }
-const fmtPrompt = (p) => `${p.name} (v${p.version}${p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
+// The target length and requirements, shown when reading a prompt to change it. A use doesn't get
+// them: they are checks on the output (ws library test), and an agent sees what a test run sees.
+const reqs = (p) => (p.length || p.requires?.length ? `\n  Output requirements:${p.length ? `\n  - length: ${p.length}` : ""}${(p.requires || []).map((r) => `\n  - ${r}`).join("")}` : "")
+const fmtPrompt = (p, { token = true } = {}) => `${p.name} (v${p.version}${token && p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
 
 server.registerTool(
   "ws_library_find",
@@ -511,7 +514,8 @@ server.registerTool(
     const L = await library()
     const list = query?.trim() ? await L.findPrompts(query, { tag }) : await L.listPrompts({ tag })
     if (!list.length) return text(query?.trim() ? `No saved prompts match "${query}"${tag ? ` with tag ${tag}` : ""}.` : tag ? `No saved prompts tagged ${tag}.` : "The prompt library is empty.")
-    return text(list.map(fmtPrompt).join("\n"))
+    // No tokens in a list: the token for a save comes with the text it was read with (ws_library_get, use: false).
+    return text(list.map((p) => fmtPrompt(p, { token: false })).join("\n"))
   }),
 )
 
@@ -520,7 +524,7 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Get a saved prompt",
-    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). Counts as a use of the prompt unless use is false (pass false when reading it only to change it). Returns the version, which ws_library_save needs to change it.",
+    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). A use gets the prompt's approved release (or its draft when it has never been approved), with any included prompts filled in, and is recorded; don't save that text back. To change a prompt, call with use: false: that returns the latest draft as written, with the token ws_library_save needs.",
     inputSchema: {
       name: promptName,
       version: z.number().int().positive().optional().describe("An earlier version (default: the current one)"),
@@ -530,15 +534,21 @@ server.registerTool(
   },
   safe(async ({ name, version, vars, use }) => {
     const L = await library()
-    if (vars && Object.keys(vars).length) {
-      const values = Object.assign(Object.create(null), vars)
-      const { prompt, text: t } = await L.renderPrompt(name, values, { version })
-      if (use !== false) await L.recordUse(prompt.name, { via: "mcp", workstream: await mcpWhere(), version: prompt.version, id: prompt.id, created: prompt.created })
-      return text(`${fmtPrompt(prompt)}${notes(prompt)}\n\n${t}`)
+    const filled = vars && Object.keys(vars).length
+    if (use === false && !filled) {
+      const p = await L.getPrompt(name, { version })
+      const rel = p.release.approved ? `\n  (approved release: v${p.release.approved.version}${p.release.changed ? "; this draft has changed since" : ""})` : ""
+      return text(`${fmtPrompt(p)}${notes(p)}${rel}${reqs(p)}\n\n${p.body}`)
     }
-    const p = await L.getPrompt(name, { version })
-    if (use !== false) await L.recordUse(p.name, { via: "mcp", workstream: await mcpWhere(), version: p.version, id: p.id, created: p.created })
-    return text(`${fmtPrompt(p)}${notes(p)}\n\n${p.body}`)
+    const values = Object.assign(Object.create(null), vars || {})
+    // use: false with values fills in the draft, as the same call without values shows it.
+    const opts = { version, draft: use === false }
+    const r = filled ? await L.renderPrompt(name, values, opts) : await L.resolvePrompt(name, opts)
+    const rec = use !== false ? await L.recordUse(r.prompt.name, { via: "mcp", workstream: await mcpWhere(), version: r.prompt.version, id: r.prompt.id, created: r.prompt.created, hash: r.hash }) : null
+    const served = L.servedNote(r)
+    // No token here: this text has includes filled in, and saving it back would flatten them.
+    const p = { ...r.prompt, token: undefined, latest: r.prompt.version !== r.prompt.latest ? r.prompt.latest : undefined }
+    return text(`${fmtPrompt(p)}${notes(p)}${served ? `\n  (${served})` : ""}${rec ? `\n  (use ${rec.use}; ws_library_rate takes it)` : ""}\n\n${r.text}`)
   }),
 )
 
@@ -547,7 +557,7 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Save a prompt to the library",
-    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get or ws_library_find returned (like 3.mf2k1x0.1), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. Mark values to fill in with {{name}}.",
+    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get returned with use: false (like 3.mf2k1x0.1), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. A save is a draft: uses keep getting the approved release until the user approves the new version themselves (ws library approve, or the board). Mark values to fill in with {{name}}; {{> other-prompt}} includes another saved prompt.",
     inputSchema: {
       name: promptName,
       title: z.string().max(200).optional().describe("Short title (new prompts: defaults to the name)"),
@@ -555,10 +565,12 @@ server.registerTool(
       description: z.string().max(500).optional().describe("One line: when to use it"),
       tags: z.array(z.string().max(40)).max(20).optional().describe("Tags; replaces the current tags"),
       tool: z.enum(["claude", "codex", "gemini", "any"]).optional().describe("The agent it's written for; \"any\" clears it"),
+      length: z.string().max(80).optional().describe("Target length of the output, e.g. \"300-500 words\"; empty clears it"),
+      requires: z.array(z.string().max(300)).max(30).optional().describe("What the output must contain, one per item: \"table: Col A | Col B\", \"mention: phrase\", or plain words to check by hand; replaces the list"),
       expect_version: z.union([z.string().max(40), z.number().int().positive()]).optional().describe("Required to change an existing prompt: the token you read (e.g. \"3.mf2k1x0.1\"); a bare version number skips the check that it is the same prompt"),
     },
   },
-  safe(async ({ name, title: ttl, body, description, tags, tool, expect_version }) => {
+  safe(async ({ name, title: ttl, body, description, tags, tool, length, requires, expect_version }) => {
     const L = await library()
     // Only "there is no such prompt" means create; any other failure to read it stops here.
     const cur = await L.promptVersion(name)
@@ -566,9 +578,32 @@ server.registerTool(
       throw new Error(`"${name}" exists (version ${cur}). Read it with ws_library_get (use: false), then call again with expect_version set to the token it shows, to save a new version.`)
     }
     if (cur === null && expect_version !== undefined) throw new Error(`No prompt "${name}" (it was deleted or renamed since version ${expect_version}); leave out expect_version to create it anew.`)
-    const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool: tool === "any" ? "" : tool }, { create: cur === null, expectVersion: cur === null ? undefined : expect_version })
+    const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool: tool === "any" ? "" : tool, length, requires }, { create: cur === null, expectVersion: cur === null ? undefined : expect_version })
     const restored = r.restored ? " It was archived and is restored." : ""
-    return text(r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.${restored}` : `No change to its text; ${name} stays at version ${r.version}.${restored}`)
+    const rel = (await L.getPrompt(name)).release
+    const draft = rel.approved && rel.changed ? ` Uses still get the approved version ${rel.approved.version}; the user approves the new one (ws library approve ${name}).` : ""
+    const taken = r.includedBy?.length ? ` Note: ${r.includedBy.join(", ")} include a prompt by this name and now include this one.` : ""
+    return text((r.created ? `Saved ${name} (version 1).${taken}` : r.changed ? `Saved ${name} as version ${r.version}.${restored}` : `No change to its text; ${name} stays at version ${r.version}.${restored}`) + draft)
+  }),
+)
+
+server.registerTool(
+  "ws_library_rate",
+  {
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    title: "Rate a saved prompt's output",
+    description: "Record the user's rating (1-5) and note on what a saved prompt produced. Only when the user gives feedback on that output; the note should say what to change in the prompt, in the user's words, and never quote source material. Pass the use id ws_library_get returned.",
+    inputSchema: {
+      name: promptName,
+      use: z.number().int().positive().optional().describe("The use id ws_library_get returned (default: the prompt's latest use from anywhere)"),
+      rating: z.number().int().min(1).max(5).describe("1 (poor) to 5 (exactly right)"),
+      note: z.string().max(1000).optional().describe("What was wrong or right, as the user put it"),
+    },
+  },
+  safe(async ({ name, rating, note, use }) => {
+    const L = await library()
+    const r = await L.ratePrompt(name, rating, { note, use })
+    return text(`Rated use ${r.use} (v${r.version}) of ${name}: ${r.rating}/5.`)
   }),
 )
 

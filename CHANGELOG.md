@@ -9,9 +9,16 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
   - **CLI:** `ws library` (also `ws lib`) with `add`, `edit`, `show <name>@N`, `find`, `tags`, `history`, `use`, `go`, `rename`, `rm`/`restore`/`purge`, `export` and `import`.
   - **MCP tools:** `ws_library_find`, `ws_library_get` and `ws_library_save`. Changing an existing prompt needs the version the agent read.
   - **Board:** a Library tab to search, filter by tag, fill in and copy, edit and create prompts, and to archive and restore them (the Archived filter lists archived ones).
+- **Drafts, approved releases and test runs in the prompt library.**
+  - `ws library approve <name>[@N]` makes a version the release that uses get; `--hash` (and the board) refuse it if the text changed since it was shown. Later edits are drafts until approved. Each use records the hash of the text it got.
+  - `--length` and `--require` (`table: A | B`, `mention: x`, or words to check by hand) say what the output needs.
+  - `ws library test` runs the draft on sample sources with the model in config.json, keeps the output and checks the requirements. Sources are kept only by name and hash. `runs`, `run` and `diff` compare versions and runs.
+  - `{{> other-prompt}}` includes another prompt; `{{> other-prompt@3}}` pins a version.
+  - `ws library rate`, `feedback` and `suggest` collect notes on outputs and draft a revision from them (printed, never saved). The `ws_library_rate` MCP tool lets an agent record the user's feedback.
+  - The board's Library panel shows the approval state, approves, runs tests on pasted sources, compares versions and runs side by side, and rates uses and runs.
 - `ws sync` keeps `library/` on each machine through the clone's `.git/info/exclude` and its own checks. The synced `.gitignore` is unchanged, so machines on 0.7 keep syncing. Use `ws library export`/`import` to move prompts between machines.
 
-**Upgrading:** the library needs Node 22.13 or newer (`node:sqlite`). Everything else still runs on any Node 22. Restart open agent sessions to load the new MCP tools, and rebuild the board (`ws board --rebuild`).
+**Upgrading:** the library needs Node 22.13 or newer (`node:sqlite`). The first library command after this release upgrades `library/prompts.db` to schema 2, which an older ws refuses to open; copy the file first if you may roll back. Everything else still runs on any Node 22. Restart open agent sessions to load the new MCP tools, and rebuild the board (`ws board --rebuild`).
 
 ### Changed
 - **Board layout.** The board uses the full window width, with the title, tabs and data folder in one header row. Active workstreams flow as a grid of cards beside the Waiting, Parked and Done columns, so a long Active list no longer runs far down the page.

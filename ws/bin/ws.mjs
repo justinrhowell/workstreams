@@ -54,9 +54,16 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                                    (also: ws lib). --all lists archived prompts
   ws library show <name>[@N] [--json] | find <words…> [--tag T] | tags | history <name>
   ws library add <name> [--title T] [--description D] [--tag a,b] [--tool claude|codex|gemini] [--text T | --file F]
+                    [--length "300-500 words"] [--require "table: A | B" --require "mention: X" …]
   ws library edit <name> [same options]   save a new version (no --text/--file and nothing else: opens $EDITOR)
-  ws library use <name> [var=value…] [--no-copy]   print it with {{vars}} filled and copy it
-  ws library go <name> [var=value…] [--claude|--codex|--gemini]   edit it, then start a session in this folder
+                                   {{> other-prompt}} includes another prompt; {{> other@3}} pins its version
+  ws library approve <name>[@N] [--note T] [--hash H]   make a version the release that use, go and agents get
+                                   (--hash: the draft hash show printed; refused if the text changed since)
+  ws library use <name> [var=value…] [--no-copy] [--draft]   print the release with {{vars}} filled and copy it
+  ws library go <name> [var=value…] [--claude|--codex|--gemini] [--draft]   edit it, then start a session here
+  ws library test <name>[@N] [var=value…] [--input file …] [--release]   run the draft on sample inputs (llm in config.json)
+  ws library runs <name> | run <id> | diff <name@2> <name@3> | diff <run id> <run id>
+  ws library rate <name> <1-5> [--note T] [--run id | --use id] | feedback <name> | suggest <name>
   ws library rename <old> <new> | rm <name> | restore <name> | purge <name> --yes
   ws library export <dir> [--all] [--force] | import <file.md|dir>
                                    move prompts between machines as markdown (the database itself never syncs)
@@ -126,6 +133,8 @@ const { values: opt, positionals: args } = parseArgs({
     ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
     procedure: { type: "string" },
     tag: { type: "string" }, description: { type: "string" }, file: { type: "string" },
+    length: { type: "string" }, require: { type: "string", multiple: true }, input: { type: "string", multiple: true },
+    draft: { type: "boolean" }, release: { type: "boolean" }, hash: { type: "string" }, run: { type: "string" }, use: { type: "string" },
     overlap: { type: "boolean" }, from: { type: "string" }, relink: { type: "boolean" }, "include-older": { type: "boolean" },
   },
 })
@@ -1184,13 +1193,15 @@ async function cmdHook(tool, event) {
 
 // ------------------------------------------------------------------ prompt library
 // What each `ws library` subcommand takes; anything else is refused there.
-const LIB_FIELDS = ["title", "description", "tag", "tool", "text", "file", "help"]
+const LIB_FIELDS = ["title", "description", "tag", "tool", "text", "file", "length", "require", "help"]
 const LIB_OPTS = {
   ls: ["tag", "all", "json", "help"], list: ["tag", "all", "json", "help"],
   show: ["json", "help"], find: ["tag", "all", "limit", "json", "help"], search: ["tag", "all", "limit", "json", "help"],
   tags: ["json", "help"], history: ["json", "help"],
   add: LIB_FIELDS, new: LIB_FIELDS, edit: LIB_FIELDS,
-  use: ["no-copy", "help"], go: ["claude", "codex", "gemini", "tool", "help"],
+  use: ["no-copy", "draft", "help"], go: ["claude", "codex", "gemini", "tool", "draft", "help"],
+  approve: ["note", "hash", "json", "help"], test: ["input", "release", "json", "help"], runs: ["limit", "json", "help"], run: ["json", "help"],
+  diff: ["json", "help"], rate: ["note", "run", "use", "help"], feedback: ["json", "help"], suggest: ["help"],
   rename: ["help"], rm: ["help"], archive: ["help"], restore: ["help"], purge: ["yes", "help"],
   export: ["all", "force", "help"], import: ["help"],
 }
@@ -1241,12 +1252,31 @@ async function keepDraft(L, name, body, e, hint) {
   die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}. ${hint}: ws library ${hint.startsWith("Under") ? "add <name>" : `edit ${name}`} --file ${JSON.stringify(keep)}`)
 }
 
+// --require can be given several times; "--require none" clears the list.
+const requireOpt = () => {
+  if (opt.require === undefined) return undefined
+  const list = [].concat(opt.require)
+  if (list.some((r) => r === true || r === "")) die('--require needs a requirement ("table: A | B", "mention: text", or plain words)')
+  return list.length === 1 && list[0] === "none" ? [] : list
+}
+
+// "approved v3", "approved v3, draft changed", "not approved"
+function relWord(rel, long = false) {
+  if (!rel) return ""
+  if (!rel.approved) return long ? "not approved (ws library approve)" : "draft"
+  return `approved v${rel.approved.version}${rel.changed ? `, draft changed${long ? " since (ws library diff name@release name)" : ""}` : ""}${long ? ` · ${rel.approved.hash}` : ""}`
+}
+
+function printChecks(checks) {
+  for (const c of checks) console.log(`${c.ok === true ? "✓" : c.ok === false ? "✗" : "·"} ${c.requirement}  ${dim(c.detail)}`)
+}
+
 const tagOpt = () => { if (opt.tag === true) die("--tag needs a value"); return typeof opt.tag === "string" ? opt.tag : undefined }
 
 async function cmdLibrary(sub, rest) {
   const L = await library()
   sub ||= "ls"
-  if (!LIB_OPTS[sub]) die(`ws library: unknown subcommand "${sub}" (ls, show, find, tags, history, add, edit, use, go, rename, rm, restore, purge, export, import)`)
+  if (!LIB_OPTS[sub]) die(`ws library: unknown subcommand "${sub}" (ls, show, find, tags, history, add, edit, approve, use, go, test, runs, run, diff, rate, feedback, suggest, rename, rm, restore, purge, export, import)`)
   const bad = Object.keys(opt).filter((k) => !LIB_OPTS[sub].includes(k))
   if (bad.length) die(`ws library ${sub} doesn't take ${bad.map((b) => `--${b}`).join(", ")}`)
   const nameArg = () => need(rest[0], "<name>")
@@ -1260,7 +1290,7 @@ async function cmdLibrary(sub, rest) {
     }
     const wide = Math.max(...list.map((p) => p.name.length))
     for (const p of list) {
-      const meta = [p.tags.length ? p.tags.map((t) => `#${t}`).join(" ") : "", p.vars.length ? `needs ${p.vars.join(", ")}` : "", p.uses ? `used ${p.uses}×` : "", `v${p.version}`].filter(Boolean)
+      const meta = [p.tags.length ? p.tags.map((t) => `#${t}`).join(" ") : "", p.vars.length ? `needs ${p.vars.join(", ")}` : "", p.uses ? `used ${p.uses}×` : "", `v${p.version}`, relWord(p.release)].filter(Boolean)
       console.log(`${bold(p.name.padEnd(wide))}  ${p.title}${dim(`  — ${meta.join(" · ")}`)}`)
     }
     return console.log(dim(`\n${list.length} prompt${list.length === 1 ? "" : "s"}${opt.all ? " archived" : ""} · ws library show <name> · ws library use <name> · ${store.tildify(L.DB_FILE)}`))
@@ -1270,8 +1300,9 @@ async function cmdLibrary(sub, rest) {
     if (opt.json) return console.log(JSON.stringify(p, null, 2))
     const head = [`${p.title}  (${p.name} v${p.version}${p.latest ? `, latest is v${p.latest}` : ""}${p.archived ? ", archived" : ""})`]
     if (p.description) head.push(p.description)
-    const meta = [p.tags.length ? `tags: ${p.tags.join(", ")}` : "", p.tool ? `tool: ${p.tool}` : "", p.vars.length ? `needs: ${p.vars.join(", ")}` : "", `used ${p.uses}×`].filter(Boolean)
-    console.log(dim(`${head.join("\n")}\n${meta.join(" · ")}\n`))
+    const meta = [p.tags.length ? `tags: ${p.tags.join(", ")}` : "", p.tool ? `tool: ${p.tool}` : "", p.vars.length ? `needs: ${p.vars.join(", ")}` : "", `used ${p.uses}×`, relWord(p.release, true), !p.latest && p.release.hash ? `draft ${p.release.hash}` : ""].filter(Boolean)
+    const req = [p.length ? `length: ${p.length}` : "", ...p.requires.map((r) => `requires: ${r}`), ...p.includes.map((i) => `includes: ${i.name}${i.version ? `@${i.version}` : ""}`)].filter(Boolean)
+    console.log(dim(`${head.join("\n")}\n${meta.join(" · ")}${req.length ? `\n${req.join("\n")}` : ""}${p.release.error ? `\n✗ ${p.release.error}` : ""}\n`))
     return console.log(p.body)
   }
   if (sub === "find" || sub === "search") {
@@ -1295,10 +1326,15 @@ async function cmdLibrary(sub, rest) {
     const h = await L.promptHistory(nameArg())
     if (opt.json) return console.log(JSON.stringify(h, null, 2))
     console.log(bold(`${h.name}: version ${h.version}, used ${h.uses}×`))
-    for (const v of h.versions) console.log(`  v${String(v.version).padEnd(3)} ${v.at.slice(0, 16).replace("T", " ")}  ${v.changed.join(", ")}  ${dim(`(${v.chars} chars) ws library show ${h.name}@${v.version}`)}`)
+    console.log(dim(relWord(h.release, true)))
+    for (const v of h.versions) console.log(`  v${String(v.version).padEnd(3)} ${v.at.slice(0, 16).replace("T", " ")}  ${v.changed.join(", ")}${v.approved ? "  ✓ approved" : ""}  ${dim(`(${v.chars} chars) ws library show ${h.name}@${v.version}`)}`)
+    if (h.releases.length) {
+      console.log(bold("Releases"))
+      for (const r of h.releases) console.log(`  v${String(r.version).padEnd(3)} ${r.at.slice(0, 16).replace("T", " ")}  ${r.hash}${r.by ? `  by ${r.by}` : ""}${r.note ? `  — ${r.note}` : ""}`)
+    }
     if (h.recent_uses.length) {
       console.log(bold("Recent uses"))
-      for (const u of h.recent_uses) console.log(`  ${u.at.slice(0, 16).replace("T", " ")}  ${u.via}${u.workstream ? ` in ${u.workstream}` : ""}${u.tool ? ` (${u.tool})` : ""}  v${u.version}`)
+      for (const u of h.recent_uses) console.log(`  ${u.at.slice(0, 16).replace("T", " ")}  ${u.via}${u.workstream ? ` in ${u.workstream}` : ""}${u.tool ? ` (${u.tool})` : ""}  v${u.version}${u.hash ? ` ${u.hash}` : ""}${u.rating ? `  ${u.rating}/5` : ""}${u.note ? `  — ${u.note}` : ""}  ${dim(`use ${u.id}`)}`)
     }
     return
   }
@@ -1306,11 +1342,11 @@ async function cmdLibrary(sub, rest) {
     const name = nameArg()
     if (rest.length > 1) die(`ws library ${sub} takes one name; put the prompt in --text, --file or $EDITOR (got "${rest[1]}")`)
     L.checkName(name)
-    const fields = { name, title: opt.title, description: opt.description, tags: opt.tag, tool: opt.tool }
-    for (const k of ["title", "description", "tag", "tool"]) if (opt[k] === true) die(`--${k} needs a value`)
+    const fields = { name, title: opt.title, description: opt.description, tags: opt.tag, tool: opt.tool, length: opt.length, requires: requireOpt() }
+    for (const k of ["title", "description", "tag", "tool", "length"]) if (opt[k] === true) die(`--${k} needs a value`)
     if (sub === "edit") {
       const cur = await L.getPrompt(name)
-      const metaOnly = ["title", "description", "tag", "tool"].some((k) => opt[k] !== undefined) && opt.text === undefined && opt.file === undefined
+      const metaOnly = ["title", "description", "tag", "tool", "length", "require"].some((k) => opt[k] !== undefined) && opt.text === undefined && opt.file === undefined
       if (!metaOnly) fields.body = await libBody(name, cur.body, { piped: false })
       let r
       try {
@@ -1319,7 +1355,9 @@ async function cmdLibrary(sub, rest) {
         if (fields.body === undefined || opt.text !== undefined || (opt.file !== undefined && opt.file !== "-")) throw e
         await keepDraft(L, name, fields.body, e, /changed since|different prompt/.test(e.message) ? "After a look at the newer version" : "Once it is fixed")
       }
-      return console.log(r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`)
+      const after = (await L.getPrompt(name)).release
+      const rel = after.approved && after.changed ? ` Uses still get the approved version ${after.approved.version} until you run ws library approve ${name}.` : ""
+      return console.log((r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`) + rel)
     }
     // A name that is taken is refused before anyone types a prompt for it.
     if ((await L.promptVersion(name)) !== null) die(`ws: A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
@@ -1333,20 +1371,25 @@ async function cmdLibrary(sub, rest) {
       await keepDraft(L, name, fields.body, e, "Under a free name")
     }
     const p = await L.getPrompt(name)
+    if (r.includedBy?.length) console.log(`Note: ${r.includedBy.join(", ")} include a prompt by this name, and now include this one.`)
     return console.log(`Saved ${name} (version ${r.version})${p.vars.length ? `; it needs ${p.vars.join(", ")}` : ""}. ws library use ${name}${p.vars.map((v) => ` ${v}=…`).join("")}`)
   }
   if (sub === "use") {
     const name = nameArg()
-    const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
+    const r = await L.renderPrompt(name, libVars(sub, rest.slice(1)), { draft: !!opt.draft })
+    const { prompt, text } = r
     if (prompt.archived) console.error(dim(`(${prompt.name} is archived)`))
+    if (L.servedNote(r)) console.error(dim(`(${L.servedNote(r)})`))
     process.stdout.write(`${text}\n`)
-    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id, created: prompt.created })
+    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id, created: prompt.created, hash: r.hash })
     if (!opt["no-copy"] && copy(text)) console.error(dim("\n(copied to clipboard)"))
     return
   }
   if (sub === "go") {
     const name = nameArg()
-    const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
+    const r = await L.renderPrompt(name, libVars(sub, rest.slice(1)), { draft: !!opt.draft })
+    const { prompt, text } = r
+    if (L.servedNote(r)) console.error(dim(`(${L.servedNote(r)})`))
     const t = toolOpt() || prompt.tool || "claude"
     if (!LAUNCHABLE.includes(t)) die(`ws library go can't launch ${t}`)
     const edited = await editPrompt(name, text)
@@ -1355,18 +1398,105 @@ async function cmdLibrary(sub, rest) {
     delete env.WS_ID
     const owner = capture.matchWorkstream(await store.listWorkstreams({ logs: false }), cwd).link
     // Recording the use never stops the launch (the prompt may have been renamed meanwhile).
-    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id, created: prompt.created }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
+    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id, created: prompt.created, hash: r.hash }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
     L.closeLibrary()
     console.error(dim(`→ ${t} in ${store.tildify(cwd)} (prompt ${name}${owner ? `; filed under ${owner}, this folder's workstream` : ""})`))
     return launch(t, launchArgv(t, edited, { title: prompt.title }), cwd, env)
   }
+  if (sub === "approve") {
+    if (opt.hash === true) die("--hash needs the hash ws library show printed")
+    const r = await L.approvePrompt(nameArg(), { note: typeof opt.note === "string" ? opt.note : "", expectHash: typeof opt.hash === "string" ? opt.hash : undefined })
+    if (opt.json) return console.log(JSON.stringify(r, null, 2))
+    if (!r.changed) return console.log(`${r.name} version ${r.version} is already the approved release (${r.hash}).`)
+    if (!opt.hash && r.includes?.length) console.log(dim(`With its includes as they read now: ${r.includes.map((i) => `${i.name} v${i.version}`).join(", ")} (--hash <hash from show> refuses it if they changed)`))
+    console.log(`Approved ${r.name} version ${r.version} (${r.hash}). use, go and agents now get this text${r.latest !== r.version ? `; the draft is version ${r.latest}` : ""}.`)
+    if (r.unapproved_includes.length) console.log(`It includes drafts that aren't approved themselves; their text as of now is frozen into this release: ${r.unapproved_includes.join(", ")}`)
+    return
+  }
+  if (sub === "test") {
+    const name = nameArg()
+    if (opt.release && /@\d+$/.test(name)) die("ws library test runs the release or a version, not both: leave out --release or the @N")
+    const inputs = []
+    for (const f of opt.input || []) {
+      if (f === "-" ) inputs.push({ name: "stdin", text: await readStdin() })
+      else inputs.push({ name: path.basename(f), text: await fs.readFile(path.resolve(f), "utf-8") })
+    }
+    console.error(dim(`Running ${name}${opt.release ? " (release)" : ""}${inputs.length ? ` on ${inputs.map((i) => i.name).join(", ")}` : ""}…`))
+    const run = await L.testPrompt(name, { vars: libVars(sub, rest.slice(1)), inputs, release: !!opt.release })
+    if (opt.json) return console.log(JSON.stringify(run, null, 2))
+    console.log(run.output)
+    console.log(dim(`\n— run ${run.id} · ${run.name} v${run.version} ${run.hash} · ${run.model || "model"}`))
+    printChecks(run.checks)
+    return console.log(dim(`ws library rate ${run.name} <1-5> --run ${run.id} --note "…" · ws library diff <run id> ${run.id}`))
+  }
+  if (sub === "runs") {
+    const limit = opt.limit === undefined ? 20 : /^\d+$/.test(String(opt.limit)) ? Number(opt.limit) : NaN
+    if (!Number.isInteger(limit) || limit < 1) die("--limit must be a whole number above 0")
+    const runs = await L.listRuns(nameArg(), { limit })
+    if (opt.json) return console.log(JSON.stringify(runs, null, 2))
+    if (!runs.length) return console.log(`No test runs of ${rest[0]} yet (ws library test ${rest[0]} --input file).`)
+    for (const r of runs) {
+      const ok = r.checks.filter((c) => c.ok === true).length, bad = r.checks.filter((c) => c.ok === false).length
+      console.log(`${bold(`run ${r.id}`)}  v${r.version} ${r.hash}  ${r.at.slice(0, 16).replace("T", " ")}  ${r.inputs.map((i) => i.name).join(", ") || "no inputs"}${r.checks.length ? `  ✓${ok}${bad ? ` ✗${bad}` : ""}` : ""}${r.rating ? `  ${r.rating}/5` : ""}`)
+      console.log(`  ${dim(r.excerpt)}`)
+    }
+    return
+  }
+  if (sub === "run") {
+    const run = await L.getRun(need(rest[0], "<run id>"))
+    if (opt.json) return console.log(JSON.stringify(run, null, 2))
+    console.log(dim(`run ${run.id} · ${run.name} v${run.version} ${run.hash} · ${run.model || "model"} · ${run.at.slice(0, 16).replace("T", " ")} · inputs: ${run.inputs.map((i) => i.name).join(", ") || "none"}${run.rating ? ` · ${run.rating}/5` : ""}${run.note ? ` — ${run.note}` : ""}\n`))
+    console.log(run.output)
+    console.log("")
+    return printChecks(run.checks)
+  }
+  if (sub === "diff") {
+    const r = await L.comparePrompts(need(rest[0], "<name@N or run id>"), need(rest[1], "<name@N or run id>"))
+    if (opt.json) return console.log(JSON.stringify(r, null, 2))
+    const label = (x) => (typeof x === "string" ? x : `run ${x.id} (${x.name} v${x.version})`)
+    console.log(bold(`--- ${label(r.a)}\n+++ ${label(r.b)}`))
+    for (const f of r.fields || []) console.log(`${f.field}: ${JSON.stringify(f.a)} → ${JSON.stringify(f.b)}`)
+    if (r.kind === "runs") {
+      const sum = (x) => x.checks.map((c) => `${c.ok === true ? "✓" : c.ok === false ? "✗" : "·"} ${c.requirement}`).join("; ")
+      if (r.a.checks.length || r.b.checks.length) console.log(dim(`checks: ${sum(r.a) || "none"}  →  ${sum(r.b) || "none"}`))
+    }
+    const color = process.stdout.isTTY
+    for (const l of r.lines) {
+      const line = `${l.op}${l.line}`
+      console.log(!color || l.op === " " ? line : l.op === "-" ? `\x1b[31m${line}\x1b[0m` : `\x1b[32m${line}\x1b[0m`)
+    }
+    return
+  }
+  if (sub === "rate") {
+    const name = nameArg()
+    const id = (v, what) => (v === undefined ? undefined : /^\d+$/.test(String(v)) ? Number(v) : die(`--${what} needs an id`))
+    const r = await L.ratePrompt(name, need(rest[1], "<1-5>"), { note: typeof opt.note === "string" ? opt.note : undefined, run: id(opt.run, "run"), use: id(opt.use, "use") })
+    return console.log(`Rated ${r.run ? `run ${r.run}` : `use ${r.use} (v${r.version})`} of ${name}: ${r.rating}/5.`)
+  }
+  if (sub === "feedback") {
+    const f = await L.promptFeedback(nameArg())
+    if (opt.json) return console.log(JSON.stringify(f, null, 2))
+    if (!f.items.length) return console.log(`No ratings or notes on ${f.name} yet (ws library rate ${f.name} <1-5> --note "…").`)
+    for (const v of f.versions) console.log(`${bold(`v${v.version}`)}  ${v.average}/5 from ${v.ratings}`)
+    for (const i of f.items) console.log(`  ${(i.at || "").slice(0, 16).replace("T", " ")}  ${i.kind} ${i.id} v${i.version}${i.rating ? `  ${i.rating}/5` : ""}${i.note ? `  — ${i.note}` : ""}`)
+    return
+  }
+  if (sub === "suggest") {
+    const r = await L.suggestRevision(nameArg())
+    console.log(r.text)
+    return console.error(dim(`\n(Drafted by ${r.model} from ${r.notes} note${r.notes === 1 ? "" : "s"} on v${r.version}. Nothing was saved: to keep it, ws library edit ${r.name} --file <file>.)`))
+  }
   if (sub === "rename") {
     const r = await L.renamePrompt(nameArg(), need(rest[1], "<new name>"))
-    return console.log(`Renamed ${r.from || r.name} to ${r.name}.`)
+    console.log(`Renamed ${r.from || r.name} to ${r.name}.`)
+    if (r.dependents?.length) console.log(`These include it as {{> ${r.from}}} and need editing before they can be used: ${r.dependents.map((p) => p.name).join(", ")}`)
+    return
   }
   if (sub === "rm" || sub === "archive") {
     const r = await L.archivePrompt(nameArg(), true)
-    return console.log(r.changed ? `Archived ${r.name} (every version kept; ws library restore ${r.name} brings it back).` : `${r.name} is already archived.`)
+    console.log(r.changed ? `Archived ${r.name} (every version kept; ws library restore ${r.name} brings it back).` : `${r.name} is already archived.`)
+    if (r.dependents?.length) console.log(`It is still filled in where it is included: ${r.dependents.map((p) => p.name).join(", ")}`)
+    return
   }
   if (sub === "restore") {
     const r = await L.archivePrompt(nameArg(), false)
@@ -1383,6 +1513,8 @@ async function cmdLibrary(sub, rest) {
     const r = await L.exportLibrary(dir, { all: !!opt.all, force: !!opt.force })
     console.log(`Wrote ${r.written.length} prompt${r.written.length === 1 ? "" : "s"} to ${store.tildify(dir)}${r.same.length ? ` (${r.same.length} already up to date)` : ""}.`)
     if (r.skipped.length) { console.log(`Not replaced (the file there differs; --force replaces it): ${r.skipped.join(", ")}`); process.exitCode = 1 }
+    if (r.pinned.length) console.log(`Pinned includes, which won't mean the same after an import (only the latest text travels and versions start again at 1); edit them there: ${r.pinned.map((x) => `${x.name} → ${x.include}`).join(", ")}`)
+    console.log(dim("Approvals, test runs, ratings and earlier versions stay on this machine; approve again after an import."))
     return
   }
   if (sub === "import") {

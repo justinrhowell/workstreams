@@ -20,6 +20,8 @@ import * as sync from "../lib/sync.mjs"
 import { waitingItems, ageOf } from "../lib/waiting.mjs"
 import * as groups from "../lib/groups.mjs"
 import { mergeWorkstream, describeMerge, moveItem } from "../lib/combine.mjs"
+// The prompt library (lib/library.mjs) loads node:sqlite, so it is imported only by `ws library`.
+const library = () => import("../lib/library.mjs")
 
 const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data: ${store.tildify(store.ROOT)})
 
@@ -47,6 +49,17 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws prompt --procedure NAME [var=value…] [--no-copy]
                                    run a procedure on its own, in this folder, tied to no workstream: the session
                                    is filed like any other started here (in a workstream's folder, under it)
+  ws library [ls] [--tag T] [--all] [--json]
+                                   the prompt library: saved prompts in a SQLite database on this machine
+                                   (also: ws lib). --all lists archived prompts
+  ws library show <name>[@N] [--json] | find <words…> [--tag T] | tags | history <name>
+  ws library add <name> [--title T] [--description D] [--tag a,b] [--tool claude|codex|gemini] [--text T | --file F]
+  ws library edit <name> [same options]   save a new version (no --text/--file and nothing else: opens $EDITOR)
+  ws library use <name> [var=value…] [--no-copy]   print it with {{vars}} filled and copy it
+  ws library go <name> [var=value…] [--claude|--codex|--gemini]   edit it, then start a session in this folder
+  ws library rename <old> <new> | rm <name> | restore <name> | purge <name> --yes
+  ws library export <dir> [--all] [--force] | import <file.md|dir>
+                                   move prompts between machines as markdown (the database itself never syncs)
   ws new <id> --title T --cwd DIR [--group G] [--prefix P] [--tool claude|codex|gemini]
   ws merge <from> <into> [--dry-run] [--yes] [--across-shares] [--json]
                                    fold one workstream into another: items, decisions, session logs and drafts move
@@ -112,6 +125,7 @@ const { values: opt, positionals: args } = parseArgs({
     wait: { type: "string" }, me: { type: "boolean" },
     ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
     procedure: { type: "string" },
+    tag: { type: "string" }, description: { type: "string" }, file: { type: "string" },
     overlap: { type: "boolean" }, from: { type: "string" }, relink: { type: "boolean" }, "include-older": { type: "boolean" },
   },
 })
@@ -362,7 +376,7 @@ const toolOpt = () => {
 
 // The prompt in the user's editor; returns what they left. `line` puts the cursor there
 // where the editor supports +LINE.
-async function editPrompt(name, text, line = 0) {
+async function editPrompt(name, text, line = 0, what = "launching") {
   // The prompt can hold inlined notes and sources: it goes in a folder only this user can
   // read (mkdtemp makes it 0700; the file is 0600), and the folder is removed however the
   // editor ends.
@@ -380,8 +394,8 @@ async function editPrompt(name, text, line = 0) {
   } finally {
     await fs.rm(dir, { recursive: true, force: true })
   }
-  if (ed.status !== 0) die(`editor exited with ${ed.status ?? ed.signal}; not launching`)
-  if (!edited) die("Prompt is empty; not launching.")
+  if (ed.status !== 0) die(`editor exited with ${ed.status ?? ed.signal}; not ${what}`)
+  if (!edited) die(`Prompt is empty; not ${what}.`)
   return edited
 }
 
@@ -1168,6 +1182,218 @@ async function cmdHook(tool, event) {
   process.exit(0)
 }
 
+// ------------------------------------------------------------------ prompt library
+// What each `ws library` subcommand takes; anything else is refused there.
+const LIB_FIELDS = ["title", "description", "tag", "tool", "text", "file", "help"]
+const LIB_OPTS = {
+  ls: ["tag", "all", "json", "help"], list: ["tag", "all", "json", "help"],
+  show: ["json", "help"], find: ["tag", "all", "limit", "json", "help"], search: ["tag", "all", "limit", "json", "help"],
+  tags: ["json", "help"], history: ["json", "help"],
+  add: LIB_FIELDS, new: LIB_FIELDS, edit: LIB_FIELDS,
+  use: ["no-copy", "help"], go: ["claude", "codex", "gemini", "tool", "help"],
+  rename: ["help"], rm: ["help"], archive: ["help"], restore: ["help"], purge: ["yes", "help"],
+  export: ["all", "force", "help"], import: ["help"],
+}
+
+function libVars(sub, rest) {
+  const vars = Object.create(null)
+  for (const a of rest) {
+    const m = /^([\w.-]+)=([\s\S]*)$/.exec(a)
+    if (!m) die(`ws library ${sub} takes var=value after the name (got "${a}")`)
+    vars[m[1]] = m[2]
+  }
+  return vars
+}
+
+async function readStdin() {
+  const chunks = []
+  for await (const c of process.stdin) chunks.push(c)
+  return Buffer.concat(chunks).toString("utf-8")
+}
+
+// The prompt text for add/edit: --text, --file (- is stdin), piped stdin (add), else $EDITOR.
+async function libBody(name, current, { piped }) {
+  if (opt.text !== undefined && opt.file !== undefined) die("Give --text or --file, not both")
+  if (typeof opt.text === "string") return opt.text
+  if (opt.text === true) die("--text needs the prompt text")
+  if (typeof opt.file === "string") return opt.file === "-" ? readStdin() : fs.readFile(path.resolve(opt.file), "utf-8")
+  if (opt.file === true) die("--file needs a path (or - for stdin)")
+  if (piped && !process.stdin.isTTY) return readStdin()
+  return editPrompt(name, current, 0, "saving")
+}
+
+// The workstream a use belongs to: WS_ID when set (a session ws started; one merged since counts
+// for the workstream it went into, as the session hooks do), else this folder's.
+async function libWhere() {
+  try {
+    const list = await store.listWorkstreams({ logs: false })
+    const id = process.env.WS_ID
+    if (id && store.ID_RE.test(id)) return store.mergedInto(list, id) || id
+    return capture.matchWorkstream(list, process.cwd()).link || null
+  } catch { return process.env.WS_ID && store.ID_RE.test(process.env.WS_ID) ? process.env.WS_ID : null }
+}
+
+// Text typed in the editor is never lost: a save that fails leaves it in a file to use again.
+async function keepDraft(L, name, body, e, hint) {
+  const keep = path.join(L.DIR, `unsaved-${name}-${Date.now()}.md`)
+  await fs.mkdir(L.DIR, { recursive: true, mode: 0o700 })
+  await fs.writeFile(keep, body, { mode: 0o600, flag: "wx" })
+  die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}. ${hint}: ws library ${hint.startsWith("Under") ? "add <name>" : `edit ${name}`} --file ${JSON.stringify(keep)}`)
+}
+
+const tagOpt = () => { if (opt.tag === true) die("--tag needs a value"); return typeof opt.tag === "string" ? opt.tag : undefined }
+
+async function cmdLibrary(sub, rest) {
+  const L = await library()
+  sub ||= "ls"
+  if (!LIB_OPTS[sub]) die(`ws library: unknown subcommand "${sub}" (ls, show, find, tags, history, add, edit, use, go, rename, rm, restore, purge, export, import)`)
+  const bad = Object.keys(opt).filter((k) => !LIB_OPTS[sub].includes(k))
+  if (bad.length) die(`ws library ${sub} doesn't take ${bad.map((b) => `--${b}`).join(", ")}`)
+  const nameArg = () => need(rest[0], "<name>")
+
+  if (sub === "ls" || sub === "list") {
+    if (rest.length) die(`ws library ls takes no words (to search: ws library find ${rest.join(" ")})`)
+    const list = await L.listPrompts({ tag: tagOpt(), archived: !!opt.all })
+    if (opt.json) return console.log(JSON.stringify(list, null, 2))
+    if (!list.length) {
+      return console.log(opt.all ? "No archived prompts." : opt.tag ? `No prompts tagged "${opt.tag}".` : `The prompt library is empty. Save one:\n  ws library add <name> --title "What it's for" --text "The prompt…"\n  (or pipe it in, or leave out --text to write it in $EDITOR). {{name}} in a prompt marks a value to fill in.`)
+    }
+    const wide = Math.max(...list.map((p) => p.name.length))
+    for (const p of list) {
+      const meta = [p.tags.length ? p.tags.map((t) => `#${t}`).join(" ") : "", p.vars.length ? `needs ${p.vars.join(", ")}` : "", p.uses ? `used ${p.uses}×` : "", `v${p.version}`].filter(Boolean)
+      console.log(`${bold(p.name.padEnd(wide))}  ${p.title}${dim(`  — ${meta.join(" · ")}`)}`)
+    }
+    return console.log(dim(`\n${list.length} prompt${list.length === 1 ? "" : "s"}${opt.all ? " archived" : ""} · ws library show <name> · ws library use <name> · ${store.tildify(L.DB_FILE)}`))
+  }
+  if (sub === "show") {
+    const p = await L.getPrompt(nameArg())
+    if (opt.json) return console.log(JSON.stringify(p, null, 2))
+    const head = [`${p.title}  (${p.name} v${p.version}${p.latest ? `, latest is v${p.latest}` : ""}${p.archived ? ", archived" : ""})`]
+    if (p.description) head.push(p.description)
+    const meta = [p.tags.length ? `tags: ${p.tags.join(", ")}` : "", p.tool ? `tool: ${p.tool}` : "", p.vars.length ? `needs: ${p.vars.join(", ")}` : "", `used ${p.uses}×`].filter(Boolean)
+    console.log(dim(`${head.join("\n")}\n${meta.join(" · ")}\n`))
+    return console.log(p.body)
+  }
+  if (sub === "find" || sub === "search") {
+    if (!rest.length) die("ws library find needs words to look for")
+    const limit = opt.limit === undefined ? 50 : typeof opt.limit === "string" && /^\d+$/.test(opt.limit) ? Number(opt.limit) : NaN
+    if (!Number.isInteger(limit) || limit < 1) die("--limit must be a whole number above 0")
+    const hits = await L.findPrompts(rest.join(" "), { tag: tagOpt(), archived: !!opt.all, limit })
+    if (opt.json) return console.log(JSON.stringify(hits, null, 2))
+    if (!hits.length) return console.log(`No prompts match "${rest.join(" ")}".`)
+    for (const p of hits) console.log(`${bold(p.name)}  ${p.title}${p.tags.length ? dim(`  ${p.tags.map((t) => `#${t}`).join(" ")}`) : ""}\n  ${dim(p.excerpt)}`)
+    return
+  }
+  if (sub === "tags") {
+    const tags = await L.listTags()
+    if (opt.json) return console.log(JSON.stringify(tags, null, 2))
+    if (!tags.length) return console.log("No tags yet (ws library edit <name> --tag a,b).")
+    for (const t of tags) console.log(`${bold(t.tag)}  ${dim(String(t.count))}`)
+    return
+  }
+  if (sub === "history") {
+    const h = await L.promptHistory(nameArg())
+    if (opt.json) return console.log(JSON.stringify(h, null, 2))
+    console.log(bold(`${h.name}: version ${h.version}, used ${h.uses}×`))
+    for (const v of h.versions) console.log(`  v${String(v.version).padEnd(3)} ${v.at.slice(0, 16).replace("T", " ")}  ${v.changed.join(", ")}  ${dim(`(${v.chars} chars) ws library show ${h.name}@${v.version}`)}`)
+    if (h.recent_uses.length) {
+      console.log(bold("Recent uses"))
+      for (const u of h.recent_uses) console.log(`  ${u.at.slice(0, 16).replace("T", " ")}  ${u.via}${u.workstream ? ` in ${u.workstream}` : ""}${u.tool ? ` (${u.tool})` : ""}  v${u.version}`)
+    }
+    return
+  }
+  if (sub === "add" || sub === "new" || sub === "edit") {
+    const name = nameArg()
+    if (rest.length > 1) die(`ws library ${sub} takes one name; put the prompt in --text, --file or $EDITOR (got "${rest[1]}")`)
+    L.checkName(name)
+    const fields = { name, title: opt.title, description: opt.description, tags: opt.tag, tool: opt.tool }
+    for (const k of ["title", "description", "tag", "tool"]) if (opt[k] === true) die(`--${k} needs a value`)
+    if (sub === "edit") {
+      const cur = await L.getPrompt(name)
+      const metaOnly = ["title", "description", "tag", "tool"].some((k) => opt[k] !== undefined) && opt.text === undefined && opt.file === undefined
+      if (!metaOnly) fields.body = await libBody(name, cur.body, { piped: false })
+      let r
+      try {
+        r = await L.savePrompt(fields, { create: false, expectVersion: cur.token })
+      } catch (e) {
+        if (fields.body === undefined || opt.text !== undefined || (opt.file !== undefined && opt.file !== "-")) throw e
+        await keepDraft(L, name, fields.body, e, /changed since|different prompt/.test(e.message) ? "After a look at the newer version" : "Once it is fixed")
+      }
+      return console.log(r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`)
+    }
+    // A name that is taken is refused before anyone types a prompt for it.
+    if ((await L.promptVersion(name)) !== null) die(`ws: A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
+    const typed = opt.text === undefined && opt.file === undefined && process.stdin.isTTY
+    fields.body = await libBody(name, "", { piped: true })
+    let r
+    try {
+      r = await L.savePrompt(fields, { create: true })
+    } catch (e) {
+      if (!typed) throw e
+      await keepDraft(L, name, fields.body, e, "Under a free name")
+    }
+    const p = await L.getPrompt(name)
+    return console.log(`Saved ${name} (version ${r.version})${p.vars.length ? `; it needs ${p.vars.join(", ")}` : ""}. ws library use ${name}${p.vars.map((v) => ` ${v}=…`).join("")}`)
+  }
+  if (sub === "use") {
+    const name = nameArg()
+    const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
+    if (prompt.archived) console.error(dim(`(${prompt.name} is archived)`))
+    process.stdout.write(`${text}\n`)
+    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id, created: prompt.created })
+    if (!opt["no-copy"] && copy(text)) console.error(dim("\n(copied to clipboard)"))
+    return
+  }
+  if (sub === "go") {
+    const name = nameArg()
+    const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
+    const t = toolOpt() || prompt.tool || "claude"
+    if (!LAUNCHABLE.includes(t)) die(`ws library go can't launch ${t}`)
+    const edited = await editPrompt(name, text)
+    const cwd = process.cwd()
+    const env = { ...process.env }
+    delete env.WS_ID
+    const owner = capture.matchWorkstream(await store.listWorkstreams({ logs: false }), cwd).link
+    // Recording the use never stops the launch (the prompt may have been renamed meanwhile).
+    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id, created: prompt.created }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
+    L.closeLibrary()
+    console.error(dim(`→ ${t} in ${store.tildify(cwd)} (prompt ${name}${owner ? `; filed under ${owner}, this folder's workstream` : ""})`))
+    return launch(t, launchArgv(t, edited, { title: prompt.title }), cwd, env)
+  }
+  if (sub === "rename") {
+    const r = await L.renamePrompt(nameArg(), need(rest[1], "<new name>"))
+    return console.log(`Renamed ${r.from || r.name} to ${r.name}.`)
+  }
+  if (sub === "rm" || sub === "archive") {
+    const r = await L.archivePrompt(nameArg(), true)
+    return console.log(r.changed ? `Archived ${r.name} (every version kept; ws library restore ${r.name} brings it back).` : `${r.name} is already archived.`)
+  }
+  if (sub === "restore") {
+    const r = await L.archivePrompt(nameArg(), false)
+    return console.log(r.changed ? `Restored ${r.name}.` : `${r.name} isn't archived.`)
+  }
+  if (sub === "purge") {
+    const name = nameArg()
+    if (!opt.yes) die(`ws library purge deletes ${name} and every version of it for good; add --yes`)
+    await L.purgePrompt(name)
+    return console.log(`Deleted ${name} and its history.`)
+  }
+  if (sub === "export") {
+    const dir = path.resolve(need(rest[0], "<dir>"))
+    const r = await L.exportLibrary(dir, { all: !!opt.all, force: !!opt.force })
+    console.log(`Wrote ${r.written.length} prompt${r.written.length === 1 ? "" : "s"} to ${store.tildify(dir)}${r.same.length ? ` (${r.same.length} already up to date)` : ""}.`)
+    if (r.skipped.length) { console.log(`Not replaced (the file there differs; --force replaces it): ${r.skipped.join(", ")}`); process.exitCode = 1 }
+    return
+  }
+  if (sub === "import") {
+    const r = await L.importLibrary(path.resolve(need(rest[0], "<file.md|dir>")))
+    const bits = [r.added.length && `${r.added.length} added`, r.updated.length && `${r.updated.length} updated (new version)`, r.same.length && `${r.same.length} unchanged`].filter(Boolean)
+    console.log(bits.length ? `${bits.join(", ")}.` : "Nothing to import.")
+    for (const e of r.errors) console.log(`  ${store.tildify(e.file)}: ${e.error}`)
+    if (r.errors.length) process.exitCode = 1
+  }
+}
+
 // Options that only mean something to one command; anything else is an error there,
 // so `ws setup --unistall` (typo) or `ws board --dry-run` doesn't silently do the default.
 const ONLY = {
@@ -1184,6 +1410,8 @@ const ONLY = {
   merge: ["yes", "dry-run", "across-shares", "json", "help"],
   procedures: ["json", "help"],
   procedure: ["json", "help"],
+  library: [...new Set(Object.values(LIB_OPTS).flat())],
+  lib: [...new Set(Object.values(LIB_OPTS).flat())],
   refile: ["from", "relink", "include-older", "dry-run", "across-shares", "help"],
 }
 
@@ -1291,6 +1519,7 @@ try {
   else if (cmd === "prompt") await (opt.procedure !== undefined ? cmdPromptProcedure(rest) : cmdPrompt(need(rest[0], "<id>")))
   else if (cmd === "go") await (opt.procedure !== undefined ? cmdGoProcedure(rest) : cmdGo(need(rest[0], "<id>")))
   else if (cmd === "procedures" || cmd === "procedure") await cmdProcedures(rest[0])
+  else if (cmd === "library" || cmd === "lib") await cmdLibrary(rest[0], rest.slice(1))
   else if (cmd === "new") await cmdNew(rest[0])
   else if (cmd === "set") await cmdSet(rest[0], rest.slice(1))
   else if (cmd === "item" && rest[0] === "dates") await cmdItemDates(rest[1])

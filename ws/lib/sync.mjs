@@ -34,6 +34,11 @@ const RECORD_FILES = ["open.md", "decisions.md", "WORKSTREAM.md"]
 // temp files, the trash, eval copies of transcripts, sync's own state, and (in the main repo)
 // the shares, which are repos of their own.
 const LOCAL_FILES = [".sync-renames.log", ".sync-state.json", "sync-problems.log"]
+// The prompt library (a SQLite database and its journal files) is this machine's own too. It is
+// kept out through the clone's own .git/info/exclude and the checks below, never through the
+// synced .gitignore: a machine on an older ws refuses a .gitignore line it doesn't know.
+// Anchored: "library/" alone would also hide a workstream named library (ws/library/).
+export const LOCAL_DIRS = ["/library/"]
 const IGNORE_MAIN = ["config.json", "config.json.bak*", "queue/", "shares/", "*.lock/", "*.takeover/", "*.tmp", "hook-errors.log", "eval/transcripts/", "eval/reports/", ".trash/", ".DS_Store", ...LOCAL_FILES]
 const IGNORE_SHARE = ["config.json", "queue/", "*.lock/", "*.takeover/", "*.tmp", ".DS_Store", ...LOCAL_FILES]
 // Line lists merge as a union: two machines each adding a line is not a conflict.
@@ -61,6 +66,7 @@ export function forbidden(rel, kind) {
   if (parts.some((p) => p.endsWith(".lock") || p.endsWith(".takeover"))) return "a lock"
   if (base.endsWith(".tmp")) return "a temp file"
   if (parts[0] === ".trash") return "the trash"
+  if (kind === "main" && parts[0] === "library") return "this machine's prompt library"
   if (rel.startsWith("eval/transcripts/") || rel.startsWith("eval/reports/")) return "eval copies"
   if (["hook-errors.log", ...LOCAL_FILES].includes(rel)) return "sync state"
   if (base === ".ds_store") return "a Finder file"
@@ -146,6 +152,15 @@ export async function ensureRepo(repo) {
   await set("merge.ws.driver", driverCommand())
   await ensureLines(path.join(repo.dir, ".gitignore"), repo.ignore, "ws: never synced (this machine's own)")
   await ensureLines(path.join(repo.dir, ".gitattributes"), ATTRIBUTES, "ws: record files merge item by item (ws merge-driver)")
+  if (repo.kind === "main") {
+    await fs.mkdir(path.join(repo.dir, ".git", "info"), { recursive: true })
+    const exclude = path.join(repo.dir, ".git", "info", "exclude")
+    // An unanchored "library/" (an early build wrote it) also hid a workstream named library.
+    // The anchored line goes in first, so no moment leaves library/ without a rule.
+    await ensureLines(exclude, LOCAL_DIRS, "ws: this machine's own, never synced")
+    const cur = await store.readText(exclude)
+    if (cur && cur.split("\n").some((l) => l.trim() === "library/")) await store.writeFileAtomic(exclude, cur.split("\n").filter((l) => l.trim() !== "library/").join("\n"))
+  }
   if (!(await git(repo.dir, ["config", "user.email"])).stdout.trim()) {
     await set("user.name", `ws (${store.LOCAL.machine})`)
     await set("user.email", `ws@${store.LOCAL.machine}.invalid`)

@@ -7,6 +7,7 @@ import { compose } from "@/ws/lib/compose.mjs"
 import { search } from "@/ws/lib/search.mjs"
 import { waitingItems, waitingNames, isMe } from "@/ws/lib/waiting.mjs"
 import { groupsOf, setGroup } from "@/ws/lib/groups.mjs"
+import * as libraryModule from "@/ws/lib/library.mjs"
 
 export const STALE_DAYS = 7
 
@@ -255,5 +256,60 @@ export async function reviewAction(body: any) {
     return summarize.acceptProposal(p, { close: body.close !== false, add: body.add !== false, summary: body.summary !== false, unverified, decide: body.decide !== false, confirmDecisions })
   }
   if (body.action === "reject") return summarize.rejectProposal(p, { fingerprint: body.fingerprint })
+  throw new Error(`unknown action ${body.action}`)
+}
+
+// ------------------------------------------------------------------ prompt library
+// ws/lib/library.mjs keeps saved prompts in a SQLite database on this machine. It never syncs,
+// so a write here marks nothing dirty and starts no sync. Its option objects are typed from JS
+// defaults, which TypeScript reads too narrowly; the shapes that leave here are typed below.
+const library: any = libraryModule
+export type LibraryPrompt = {
+  name: string; title: string; description: string; tags: string[]; tool: string | null; version: number
+  token: string; vars: string[]; created: string; updated: string; archived: string | null; uses: number; last_used: string | null
+  body?: string; excerpt?: string; latest?: number
+}
+
+export async function libraryData(q: string, tag: string, archived = false) {
+  const query = q.trim().slice(0, 200)
+  const t = tag.trim() || undefined
+  const prompts = (query ? await library.findPrompts(query, { tag: t, archived }) : await library.listPrompts({ tag: t, archived })) as LibraryPrompt[]
+  return { prompts, tags: (await library.listTags({ archived })) as { tag: string; count: number }[], db: store.tildify(library.DB_FILE) as string }
+}
+
+export type Library = Awaited<ReturnType<typeof libraryData>>
+
+export async function libraryPrompt(name: string) {
+  return (await library.getPrompt(text(name, "name"))) as LibraryPrompt
+}
+
+export async function libraryAction(body: any) {
+  const name = text(body?.name, "name")
+  if (body.action === "save") {
+    const fields = {
+      name,
+      title: typeof body.title === "string" ? body.title : undefined,
+      description: typeof body.description === "string" ? body.description : undefined,
+      body: typeof body.body === "string" ? body.body : undefined,
+      tags: Array.isArray(body.tags) || typeof body.tags === "string" ? body.tags : undefined,
+      tool: typeof body.tool === "string" ? body.tool : undefined,
+    }
+    // A new prompt says so; a change names the version it was based on, so an edit made
+    // meanwhile (from the CLI or an agent) is never overwritten unseen.
+    if (body.create === true) return library.savePrompt(fields, { create: true })
+    if (typeof body.token !== "string" && !Number.isInteger(body.version)) throw new Error("token (or version) is required to change a prompt")
+    return library.savePrompt(fields, { create: false, expectVersion: typeof body.token === "string" ? body.token : body.version })
+  }
+  if (body.action === "use") {
+    const vars = Object.create(null)
+    for (const [k, v] of Object.entries(body.vars && typeof body.vars === "object" ? body.vars : {})) vars[k] = String(v)
+    // The version the panel shows, so what is copied is what was read.
+    const version = Number.isInteger(body.version) ? body.version : undefined
+    const { prompt, text: out } = await library.renderPrompt(name, vars, { version })
+    await library.recordUse(prompt.name, { via: "board", version: prompt.version, id: prompt.id, created: prompt.created })
+    return { text: out as string }
+  }
+  if (body.action === "archive") return library.archivePrompt(name, true)
+  if (body.action === "restore") return library.archivePrompt(name, false)
   throw new Error(`unknown action ${body.action}`)
 }

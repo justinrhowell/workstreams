@@ -801,7 +801,7 @@ export async function approvePrompt(ref, { expectVersion, expectHash, by = appro
     if (!v) throw new Error(`"${r.name}" has no version ${version} (it is at version ${row.version})`)
     const res = resolveVersion(d, row.name, v)
     if (expectHash && !res.hash.startsWith(String(expectHash).toLowerCase())) {
-      throw new Error(`"${r.name}" version ${version} now reads differently from what you were shown (hash ${shortHash(res.hash)}, not ${String(expectHash).slice(0, 12)}): a prompt it includes changed. Look at it again, then approve.`)
+      throw new Error(`"${r.name}" version ${version} now reads differently from what you were shown (hash ${shortHash(res.hash)}, not ${String(expectHash).slice(0, 12)})${res.includes.length ? "; a prompt it includes may have changed" : ""}. Look at it again, then approve.`)
     }
     if (expectHash !== undefined && expectHash !== null && String(expectHash).length < 12) throw new Error("A hash to approve against is at least 12 characters")
     const cur = releaseRow(d, row.id)

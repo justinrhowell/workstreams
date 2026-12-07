@@ -262,12 +262,14 @@ function snapshot(d, fn) {
 
 // What a save names to change a prompt: its version, and which prompt it is. A prompt renamed away
 // and another made under its name starts at version 1 again; the token tells the two apart.
-export const tokenOf = (row) => `${row.version}.${Date.parse(row.created_at).toString(36)}`
+// The row id is in it too: a renamed prompt keeps its id, so the one that took its name differs
+// even when both were made in the same millisecond.
+export const tokenOf = (row, version = row.version) => `${version}.${Date.parse(row.created_at).toString(36)}.${Number(row.id).toString(36)}`
 export function parseToken(t) {
-  if (typeof t === "number") return { version: t, created: null }
-  const m = /^(\d+)(?:\.([0-9a-z]+))?$/.exec(String(t ?? "").trim())
-  if (!m) throw new Error(`"${t}" is not a version (a number, or the token a read returned, like 3.mf2k1x0)`)
-  return { version: Number(m[1]), created: m[2] ? parseInt(m[2], 36) : null }
+  if (typeof t === "number") return { version: t, created: null, id: null }
+  const m = /^(\d+)(?:\.([0-9a-z]+)(?:\.([0-9a-z]+))?)?$/.exec(String(t ?? "").trim())
+  if (!m) throw new Error(`"${t}" is not a version (a number, or the token a read returned, like 3.mf2k1x0.1)`)
+  return { version: Number(m[1]), created: m[2] ? parseInt(m[2], 36) : null, id: m[3] ? parseInt(m[3], 36) : null }
 }
 
 function shape(d, row, { body = true } = {}) {
@@ -310,7 +312,8 @@ export async function getPrompt(ref, { version } = {}) {
     if (version !== undefined && version !== row.version) {
       const v = d.prepare("SELECT * FROM prompt_versions WHERE prompt_id = ? AND version = ?").get(row.id, version)
       if (!v) throw new Error(`"${r.name}" has no version ${version} (it is at version ${row.version}; ws library history ${r.name})`)
-      Object.assign(out, { title: v.title, description: v.description, body: v.body, tool: v.tool || null, tags: JSON.parse(v.tags), version: v.version, vars: store.variablesIn(v.body), updated: v.created_at, latest: row.version })
+      // Its token names that version, so a save based on it is refused as stale.
+      Object.assign(out, { token: tokenOf(row, v.version), title: v.title, description: v.description, body: v.body, tool: v.tool || null, tags: JSON.parse(v.tags), version: v.version, vars: store.variablesIn(v.body), updated: v.created_at, latest: row.version })
     }
     return out
   })
@@ -416,7 +419,7 @@ export async function savePrompt({ name, title, description, body, tags, tool },
       return { name, version: 1, created: true, changed: true }
     }
     if (create === true) throw new Error(`A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
-    if (expect && expect.created !== null && expect.created !== Date.parse(row.created_at)) {
+    if (expect && ((expect.created !== null && expect.created !== Date.parse(row.created_at)) || (expect.id !== null && expect.id !== Number(row.id)))) {
       throw new Error(`"${name}" is a different prompt from the one you read (it was renamed or deleted, and another now has the name). Read it again, then save.`)
     }
     if (expect && expect.version !== row.version) {
@@ -491,10 +494,13 @@ export async function renderPrompt(ref, vars = {}, { version } = {}) {
 }
 
 // A use is recorded against the prompt read (id, from getPrompt), so a rename meanwhile doesn't lose it.
-export async function recordUse(name, { via = "cli", workstream, tool, version, id } = {}) {
+// With created too, an id SQLite gave to a newer prompt after a purge doesn't take the use.
+export async function recordUse(name, { via = "cli", workstream, tool, version, id, created } = {}) {
   const d = await openLibrary()
   if (!VIA.includes(via)) throw new Error(`via must be one of ${VIA.join(", ")}`)
-  const row = id !== undefined ? d.prepare("SELECT * FROM prompts WHERE id = ?").get(id) : rowOf(d, name)
+  const row = id !== undefined
+    ? d.prepare(`SELECT * FROM prompts WHERE id = ?${created ? " AND created_at = ?" : ""}`).get(...(created ? [id, created] : [id]))
+    : rowOf(d, name)
   if (!row) throw noPrompt(d, name)
   const at = now()
   tx(d, () => {

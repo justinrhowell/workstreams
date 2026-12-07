@@ -306,7 +306,7 @@ export async function libraryAction(body: any) {
     // The version the panel shows, so what is copied is what was read.
     const version = Number.isInteger(body.version) ? body.version : undefined
     const { prompt, text: out } = await library.renderPrompt(name, vars, { version })
-    await library.recordUse(prompt.name, { via: "board", version: prompt.version, id: prompt.id })
+    await library.recordUse(prompt.name, { via: "board", version: prompt.version, id: prompt.id, created: prompt.created })
     return { text: out as string }
   }
   if (body.action === "archive") return library.archivePrompt(name, true)

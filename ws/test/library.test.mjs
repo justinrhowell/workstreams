@@ -223,7 +223,7 @@ test("the MCP tools", async () => {
     assert.match(refused.text, /expect_version set to the token/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "Check {{url}} twice.", expect_version: 1 })).text, /version 2/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "x", expect_version: 1 })).text, /changed since you read it/)
-    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2, token 2\.[0-9a-z]+\) From an agent \[web\] needs: url/)
+    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2, token 2\.[0-9a-z.]+\) From an agent \[web\] needs: url/)
     assert.match((await call("ws_library_find", {})).text, /code-review/)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { url: "example.test" } })).text, /Check example\.test twice\./)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { nope: "1" } })).text, /has no {{nope}}/)
@@ -388,7 +388,7 @@ test("round 2: an unwritable exclude stops the library; the old unanchored line 
 test("CodeRabbit: identity tokens, uses across a rename, option values, a taken name before the editor", async () => {
   await L.savePrompt({ name: "ident", title: "First", body: "First body." })
   const first = await L.getPrompt("ident")
-  assert.match(first.token, /^1\.[0-9a-z]+$/)
+  assert.match(first.token, /^1\.[0-9a-z]+\.[0-9a-z]+$/)
   // Renamed away, and a new prompt takes the name at version 1: the old token is refused.
   await L.renamePrompt("ident", "ident-old")
   await new Promise((r) => setTimeout(r, 5))
@@ -410,4 +410,26 @@ test("CodeRabbit: identity tokens, uses across a rename, option values, a taken 
   const r = ws(["lib", "add", "ident"])
   assert.match(r.stderr, /already exists/)
   assert.doesNotMatch(r.stderr, /editor/)
+})
+
+test("round 3: an older version's token is stale; MCP replies say archived, older and restored", async () => {
+  await L.savePrompt({ name: "hist", title: "H", body: "One {{x}}." })
+  await L.savePrompt({ name: "hist", body: "Two {{x}}." })
+  const old = await L.getPrompt("hist@1")
+  assert.match(old.token, /^1\./)
+  await assert.rejects(L.savePrompt({ name: "hist", body: "Over v2." }, { expectVersion: old.token }), /changed since you read it/)
+  assert.equal((await L.getPrompt("hist")).body, "Two {{x}}.")
+
+  const client = new Client({ name: "test", version: "0" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../mcp/server.mjs", import.meta.url))], env: { ...process.env, WS_ROOT: process.env.WS_ROOT }, stderr: "pipe" }))
+  const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).content[0].text
+  try {
+    assert.match(await call("ws_library_get", { name: "hist", version: 1, vars: { x: "a" }, use: false }), /older version; the current version is v2[\s\S]*One a\./)
+    await L.archivePrompt("hist")
+    assert.match(await call("ws_library_get", { name: "hist", vars: { x: "a" }, use: false }), /\(archived\)[\s\S]*Two a\./)
+    const tok = (await L.getPrompt("hist")).token
+    assert.match(await call("ws_library_save", { name: "hist", body: "Two {{x}}.", expect_version: tok }), /No change to its text.*archived and is restored/)
+  } finally {
+    await client.close()
+  }
 })

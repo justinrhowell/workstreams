@@ -486,6 +486,14 @@ server.registerTool(
 // server starts (and every other tool works) on a Node without it.
 const library = () => import("../lib/library.mjs")
 const promptName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, "prompt names are lowercase letters, digits and dashes").describe("Prompt name, e.g. code-review (see ws_library_find)")
+// What a reader must know before using a prompt: it is an older version, or archived.
+const notes = (p) => `${p.latest ? `\n  (an older version; the current version is v${p.latest})` : ""}${p.archived ? "\n  (archived)" : ""}`
+// The workstream a use belongs to: WS_ID, or the workstream it was merged into since.
+const mcpWhere = async () => {
+  const wsId = process.env.WS_ID
+  if (!wsId || !store.ID_RE.test(wsId)) return null
+  try { return store.mergedInto(await store.listWorkstreams({ logs: false }), wsId) || wsId } catch { return wsId }
+}
 const fmtPrompt = (p) => `${p.name} (v${p.version}${p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
 
 server.registerTool(
@@ -525,12 +533,12 @@ server.registerTool(
     if (vars && Object.keys(vars).length) {
       const values = Object.assign(Object.create(null), vars)
       const { prompt, text: t } = await L.renderPrompt(name, values, { version })
-      if (use !== false) await L.recordUse(prompt.name, { via: "mcp", workstream: process.env.WS_ID || null, version: prompt.version, id: prompt.id })
-      return text(`${fmtPrompt(prompt)}\n\n${t}`)
+      if (use !== false) await L.recordUse(prompt.name, { via: "mcp", workstream: await mcpWhere(), version: prompt.version, id: prompt.id, created: prompt.created })
+      return text(`${fmtPrompt(prompt)}${notes(prompt)}\n\n${t}`)
     }
     const p = await L.getPrompt(name, { version })
-    if (use !== false) await L.recordUse(p.name, { via: "mcp", workstream: process.env.WS_ID || null, version: p.version, id: p.id })
-    return text(`${fmtPrompt(p)}${p.latest ? `\n  (the current version is v${p.latest})` : ""}${p.archived ? "\n  (archived)" : ""}\n\n${p.body}`)
+    if (use !== false) await L.recordUse(p.name, { via: "mcp", workstream: await mcpWhere(), version: p.version, id: p.id, created: p.created })
+    return text(`${fmtPrompt(p)}${notes(p)}\n\n${p.body}`)
   }),
 )
 
@@ -539,7 +547,7 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Save a prompt to the library",
-    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get or ws_library_find returned (like 3.mf2k1x0), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. Mark values to fill in with {{name}}.",
+    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the token ws_library_get or ws_library_find returned (like 3.mf2k1x0.1), so a version saved since, or another prompt that took the name, is never overwritten unseen. Earlier versions are always kept. Mark values to fill in with {{name}}.",
     inputSchema: {
       name: promptName,
       title: z.string().max(200).optional().describe("Short title (new prompts: defaults to the name)"),
@@ -547,7 +555,7 @@ server.registerTool(
       description: z.string().max(500).optional().describe("One line: when to use it"),
       tags: z.array(z.string().max(40)).max(20).optional().describe("Tags; replaces the current tags"),
       tool: z.enum(["claude", "codex", "gemini", "any"]).optional().describe("The agent it's written for; \"any\" clears it"),
-      expect_version: z.union([z.string().max(40), z.number().int().positive()]).optional().describe("Required to change an existing prompt: the token you read (e.g. \"3.mf2k1x0\"); a bare version number skips the check that it is the same prompt"),
+      expect_version: z.union([z.string().max(40), z.number().int().positive()]).optional().describe("Required to change an existing prompt: the token you read (e.g. \"3.mf2k1x0.1\"); a bare version number skips the check that it is the same prompt"),
     },
   },
   safe(async ({ name, title: ttl, body, description, tags, tool, expect_version }) => {
@@ -559,7 +567,8 @@ server.registerTool(
     }
     if (cur === null && expect_version !== undefined) throw new Error(`No prompt "${name}" (it was deleted or renamed since version ${expect_version}); leave out expect_version to create it anew.`)
     const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool: tool === "any" ? "" : tool }, { create: cur === null, expectVersion: cur === null ? undefined : expect_version })
-    return text(r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.` : `No change; ${name} stays at version ${r.version}.`)
+    const restored = r.restored ? " It was archived and is restored." : ""
+    return text(r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.${restored}` : `No change to its text; ${name} stays at version ${r.version}.${restored}`)
   }),
 )
 

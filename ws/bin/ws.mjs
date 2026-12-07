@@ -1340,7 +1340,7 @@ async function cmdLibrary(sub, rest) {
     const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
     if (prompt.archived) console.error(dim(`(${prompt.name} is archived)`))
     process.stdout.write(`${text}\n`)
-    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id })
+    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id, created: prompt.created })
     if (!opt["no-copy"] && copy(text)) console.error(dim("\n(copied to clipboard)"))
     return
   }
@@ -1355,7 +1355,7 @@ async function cmdLibrary(sub, rest) {
     delete env.WS_ID
     const owner = capture.matchWorkstream(await store.listWorkstreams({ logs: false }), cwd).link
     // Recording the use never stops the launch (the prompt may have been renamed meanwhile).
-    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
+    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id, created: prompt.created }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
     L.closeLibrary()
     console.error(dim(`→ ${t} in ${store.tildify(cwd)} (prompt ${name}${owner ? `; filed under ${owner}, this folder's workstream` : ""})`))
     return launch(t, launchArgv(t, edited, { title: prompt.title }), cwd, env)

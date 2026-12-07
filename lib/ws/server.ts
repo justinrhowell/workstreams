@@ -360,7 +360,8 @@ export async function libraryAction(body: any) {
     if (typeof body.token !== "string") throw new Error("token is required to approve")
     const note = typeof body.note === "string" ? body.note : ""
     // The hash the panel showed: if an included prompt changed since, the approval is refused.
-    const expectHash = typeof body.hash === "string" ? body.hash : undefined
+    if (typeof body.hash !== "string") throw new Error("hash is required to approve (the draft hash the panel shows)")
+    const expectHash = body.hash
     return library.approvePrompt(name, { expectVersion: body.token, expectHash, note }) as Promise<{ version: number; hash: string; changed: boolean; unapproved_includes: string[] }>
   }
   if (body.action === "test") {

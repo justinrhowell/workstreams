@@ -469,13 +469,14 @@ function PromptForm({ prompt, onCancel, onSaved }: { prompt?: LibraryPrompt; onC
     setBusy(true)
     try {
       const n = prompt ? prompt.name : name || slug(title)
-      const r = await api.libraryAct<{ version: number; changed: boolean; restored?: boolean }>({
+      const r = await api.libraryAct<{ version: number; changed: boolean; restored?: boolean; includedBy?: string[] }>({
         action: "save", name: n, title, description, tags, tool, body, length, requires: requires.split("\n").map((r) => r.trim()).filter(Boolean),
         ...(prompt ? { token: prompt.token } : { create: true }),
       })
       // Saving an archived prompt restores it, changed or not.
       const kept = prompt?.release.approved && r.changed ? { description: `Uses still get approved version ${prompt.release.approved.version} until you approve this one` } : undefined
-      toast.success(prompt ? `${r.changed ? `Saved as version ${r.version}` : "No change to the text"}${r.restored ? "; restored from the archive" : ""}` : `Saved ${n}`, kept)
+      const taken = r.includedBy?.length ? { description: `${r.includedBy.join(", ")} include a prompt by this name and now include this one` } : undefined
+      toast.success(prompt ? `${r.changed ? `Saved as version ${r.version}` : "No change to the text"}${r.restored ? "; restored from the archive" : ""}` : `Saved ${n}`, kept || taken)
       onSaved(n)
     } catch (err) {
       toast.error(errorText(err))

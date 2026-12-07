@@ -1408,6 +1408,7 @@ async function cmdLibrary(sub, rest) {
     const r = await L.approvePrompt(nameArg(), { note: typeof opt.note === "string" ? opt.note : "", expectHash: typeof opt.hash === "string" ? opt.hash : undefined })
     if (opt.json) return console.log(JSON.stringify(r, null, 2))
     if (!r.changed) return console.log(`${r.name} version ${r.version} is already the approved release (${r.hash}).`)
+    if (!opt.hash && r.includes?.length) console.log(dim(`With its includes as they read now: ${r.includes.map((i) => `${i.name} v${i.version}`).join(", ")} (--hash <hash from show> refuses it if they changed)`))
     console.log(`Approved ${r.name} version ${r.version} (${r.hash}). use, go and agents now get this text${r.latest !== r.version ? `; the draft is version ${r.latest}` : ""}.`)
     if (r.unapproved_includes.length) console.log(`It includes drafts that aren't approved themselves; their text as of now is frozen into this release: ${r.unapproved_includes.join(", ")}`)
     return
@@ -1512,7 +1513,7 @@ async function cmdLibrary(sub, rest) {
     const r = await L.exportLibrary(dir, { all: !!opt.all, force: !!opt.force })
     console.log(`Wrote ${r.written.length} prompt${r.written.length === 1 ? "" : "s"} to ${store.tildify(dir)}${r.same.length ? ` (${r.same.length} already up to date)` : ""}.`)
     if (r.skipped.length) { console.log(`Not replaced (the file there differs; --force replaces it): ${r.skipped.join(", ")}`); process.exitCode = 1 }
-    if (r.pinned.length) console.log(`Pinned to an older version, which an import can't reproduce (only the latest text travels; versions start again at 1): ${r.pinned.map((x) => `${x.name} → ${x.include}`).join(", ")}`)
+    if (r.pinned.length) console.log(`Pinned includes, which won't mean the same after an import (only the latest text travels and versions start again at 1); edit them there: ${r.pinned.map((x) => `${x.name} → ${x.include}`).join(", ")}`)
     console.log(dim("Approvals, test runs, ratings and earlier versions stay on this machine; approve again after an import."))
     return
   }

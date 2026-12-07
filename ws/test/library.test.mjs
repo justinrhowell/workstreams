@@ -700,7 +700,7 @@ test("review round 1: approve by hash, size cap, include syntax, export pins, MC
   assert.match(ws(["library", "approve", "r1-top", "--hash", "short"]).stderr, /at least 12|reads differently/)
   // Filled-in size is capped.
   await L.savePrompt({ name: "r1-big", title: "B", body: "x".repeat(150_000) })
-  await assert.rejects(L.savePrompt({ name: "r1-bigger", title: "B", body: "{{> r1-big}} {{> r1-big}} {{> r1-big}}" }), /the most is 400000/)
+  await assert.rejects(L.savePrompt({ name: "r1-bigger", title: "B", body: "{{> r1-big}} {{> r1-big}} {{> r1-big}}" }), /more than 400000 characters/)
   // A malformed include is refused, not sent as text.
   await assert.rejects(L.savePrompt({ name: "r1-bad", title: "B", body: "{{> Tone}}" }), /isn't an include/)
   await assert.rejects(L.savePrompt({ name: "r1-bad", title: "B", body: "{{>x@v2}}" }), /isn't an include/)
@@ -732,4 +732,26 @@ test("review round 1: approve by hash, size cap, include syntax, export pins, MC
   } finally {
     await client.close()
   }
+})
+
+test("review round 2: shared includes are filled once and counted once; pins all flagged; stricter include syntax", async () => {
+  // 7 includes of a prompt that includes 40k characters: 280k real, under the cap.
+  await L.savePrompt({ name: "r2-leaf", title: "L", body: "y".repeat(40_000) })
+  await L.savePrompt({ name: "r2-mid", title: "M", body: "{{> r2-leaf}}" })
+  const seven = Array(7).fill("{{> r2-mid}}").join("\n")
+  await L.savePrompt({ name: "r2-seven", title: "S", body: seven })
+  assert.equal((await L.resolvePrompt("r2-seven", { draft: true })).text.length, 280_006)
+  // Wide fan-out is quick: each distinct include is filled in once.
+  await L.savePrompt({ name: "r2-wide", title: "W", body: Array(60).fill("{{> r2-leaf}}").join("") }).catch((e) => assert.match(e.message, /more than 400000/))
+  const t0 = Date.now()
+  await L.savePrompt({ name: "r2-fan", title: "F", body: Array(60).fill("{{> r2-mid}}").join("") }).catch(() => {})
+  await L.listPrompts()
+  assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`)
+  // Every pin is named on export.
+  await L.savePrompt({ name: "r2-pin-cur", title: "P", body: "{{> r2-leaf@1}}" })
+  const ex = await L.exportLibrary(path.join(tmp, "r2-export"))
+  assert.ok(ex.pinned.some((x) => x.name === "r2-pin-cur"))
+  // A "{{>" that doesn't close is refused too.
+  await assert.rejects(L.savePrompt({ name: "r2-bad", title: "B", body: "x {{> missing}" }), /isn't an include/)
+  await assert.rejects(L.savePrompt({ name: "r2-bad", title: "B", body: "x {{> missing" }), /isn't an include/)
 })

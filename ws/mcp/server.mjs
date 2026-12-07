@@ -582,7 +582,8 @@ server.registerTool(
     const restored = r.restored ? " It was archived and is restored." : ""
     const rel = (await L.getPrompt(name)).release
     const draft = rel.approved && rel.changed ? ` Uses still get the approved version ${rel.approved.version}; the user approves the new one (ws library approve ${name}).` : ""
-    return text((r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.${restored}` : `No change to its text; ${name} stays at version ${r.version}.${restored}`) + draft)
+    const taken = r.includedBy?.length ? ` Note: ${r.includedBy.join(", ")} include a prompt by this name and now include this one.` : ""
+    return text((r.created ? `Saved ${name} (version 1).${taken}` : r.changed ? `Saved ${name} as version ${r.version}.${restored}` : `No change to its text; ${name} stays at version ${r.version}.${restored}`) + draft)
   }),
 )
 

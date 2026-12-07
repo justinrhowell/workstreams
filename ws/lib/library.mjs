@@ -42,6 +42,7 @@ const MAX_REQUIRES = 30
 const MAX_DEPTH = 6
 const MAX_INPUT = 400_000
 const MAX_FILLED = 400_000 // a prompt with its includes filled in
+const MAX_INCLUDES = 500 // includes followed in one fill-in (each distinct one is filled once)
 
 export const MIGRATIONS = [
   // 1: the first schema
@@ -363,13 +364,14 @@ export function parseToken(t) {
 function shape(d, row, { body = true } = {}) {
   if (!row) return null
   const tags = d.prepare(TAGS_OF).all(row.id).map((r) => r.tag)
+  const res = tryResolve(d, row)
   const out = {
     name: row.name, title: row.title, description: row.description, tags, tool: row.tool || null,
-    version: row.version, token: tokenOf(row), vars: varsOf(d, row.name, row.body),
+    version: row.version, token: tokenOf(row), vars: varsOf(d, row.name, row.body, res),
     length: row.length || "", requires: JSON.parse(row.requires || "[]"), includes: includesIn(row.body),
     created: row.created_at, updated: row.updated_at, archived: row.archived_at || null,
     uses: row.use_count, last_used: row.last_used_at || null,
-    release: releaseStatus(d, row),
+    release: releaseStatus(d, row, res),
   }
   if (body) out.body = row.body
   return out
@@ -389,34 +391,51 @@ export const includesIn = (body) => [...String(body ?? "").matchAll(INCLUDE_RE)]
 // approved release (frozen text), else its draft; a pinned one gives that version.
 // used collects what was included, for the release record.
 function expand(d, body, stack, used) {
-  let grown = 0
-  return String(body).replace(INCLUDE_RE, (m, name, ver) => {
-    if ((grown += 1) > 200) throw new Error(`"${stack[0]}" has more than 200 includes`)
-    if ((used.chars ?? 0) > MAX_FILLED) throw new Error(`"${stack[0]}" comes to more than ${MAX_FILLED} characters with its includes filled in`)
+  // One fill-in shares a memo: each prompt (at a version, or its release) is filled in once, however
+  // often it is included, and a budget caps the includes followed in all.
+  used.memo ??= new Map()
+  used.calls ??= 0
+  const out = String(body).replace(INCLUDE_RE, (m, name, ver) => {
+    if (++used.calls > MAX_INCLUDES) throw new Error(`"${stack[0]}" follows more than ${MAX_INCLUDES} includes`)
     if (stack.includes(name)) throw new Error(`"${stack[0]}" includes itself: ${[...stack, name].join(" → ")}`)
     if (stack.length >= MAX_DEPTH) throw new Error(`Includes go more than ${MAX_DEPTH} deep at "${name}" (${stack.join(" → ")})`)
+    const key = `${name}@${ver || ""}`
+    const hit = used.memo.get(key)
+    if (hit) {
+      const loop = hit.names.find((n) => stack.includes(n))
+      if (loop) throw new Error(`"${stack[0]}" includes itself through "${name}"`)
+      for (const u of hit.used) used.push(u)
+      return hit.text
+    }
     const row = rowOf(d, name)
     if (!row) throw Object.assign(new Error(`"${stack.at(-1)}" includes "${name}", which isn't in the library`), { missingInclude: name })
+    const mine = []
+    let text
     if (ver) {
       const v = Number(ver) === row.version ? row : versionRow(d, row.id, Number(ver))
       if (!v) throw new Error(`"${stack.at(-1)}" includes "${name}@${ver}", but "${name}" has no version ${ver} (it is at version ${row.version})`)
-      const text = expand(d, v.body, [...stack, name], used)
-      used.push({ name, version: Number(ver), pinned: true, approved: false })
-      used.chars = (used.chars ?? 0) + text.length
-      return text
+      const sub = Object.assign([], { memo: used.memo, calls: used.calls })
+      text = expand(d, v.body, [...stack, name], sub)
+      used.calls = sub.calls
+      mine.push(...sub, { name, version: Number(ver), pinned: true, approved: false })
+    } else {
+      const rel = releaseRow(d, row.id)
+      if (rel) {
+        text = rel.text
+        mine.push(...JSON.parse(rel.includes), { name, version: rel.version, pinned: false, approved: true, hash: rel.hash })
+      } else {
+        const sub = Object.assign([], { memo: used.memo, calls: used.calls })
+        text = expand(d, row.body, [...stack, name], sub)
+        used.calls = sub.calls
+        mine.push(...sub, { name, version: row.version, pinned: false, approved: false })
+      }
     }
-    const rel = releaseRow(d, row.id)
-    if (rel) {
-      for (const u of JSON.parse(rel.includes)) used.push(u)
-      used.push({ name, version: rel.version, pinned: false, approved: true, hash: rel.hash })
-      used.chars = (used.chars ?? 0) + rel.text.length
-      return rel.text
-    }
-    const text = expand(d, row.body, [...stack, name], used)
-    used.push({ name, version: row.version, pinned: false, approved: false })
-    used.chars = (used.chars ?? 0) + text.length
+    used.memo.set(key, { text, used: mine, names: [...new Set(mine.map((u) => u.name))] })
+    for (const u of mine) used.push(u)
     return text
   })
+  if (out.length > MAX_FILLED) throw new Error(`"${stack[0]}" comes to more than ${MAX_FILLED} characters with its includes filled in`)
+  return out
 }
 
 export const hashOf = ({ text, length, requires }) => createHash("sha256").update(JSON.stringify({ text, length: length || "", requires: requires || [] })).digest("hex")
@@ -426,43 +445,56 @@ export const shortHash = (h) => (h ? String(h).slice(0, 12) : null)
 function resolveVersion(d, name, v) {
   const used = []
   const text = expand(d, v.body, [name], used)
-  if (text.length > MAX_FILLED) throw new Error(`"${name}" comes to ${text.length} characters with its includes filled in; the most is ${MAX_FILLED}`)
   const requires = JSON.parse(v.requires || "[]")
   return { text, length: v.length || "", requires, includes: used, hash: hashOf({ text, length: v.length, requires }) }
 }
 
 // "{{>" that isn't a well-formed include would be sent as literal text: refuse it.
 function checkIncludeSyntax(body) {
-  const bad = String(body).match(/{{>[^}]*}}/g)?.find((m) => !new RegExp(`^${INCLUDE_RE.source}$`).test(m))
-  if (bad) throw new Error(`${bad} isn't an include: write {{> prompt-name}} or {{> prompt-name@3}} (lowercase name, digits for the version)`)
+  const text = String(body)
+  const one = new RegExp(`^${INCLUDE_RE.source}`)
+  for (let at = text.indexOf("{{>"); at >= 0; at = text.indexOf("{{>", at + 3)) {
+    if (!one.test(text.slice(at, at + 120))) {
+      throw new Error(`${text.slice(at, at + 40).split("\n")[0]} isn't an include: write {{> prompt-name}} or {{> prompt-name@3}} (lowercase name, digits for the version)`)
+    }
+  }
 }
 
 // Includes are followed through drafts too (not only releases), so a loop that a release would hide
 // today is still refused: it would break as soon as that release changed.
 function checkLoops(d, name, body) {
+  const done = new Set() // prompts (at a version) already walked without finding a loop
   const walk = (b, stack) => {
     for (const i of includesIn(b)) {
       if (i.name === name || stack.includes(i.name)) throw new Error(`"${name}" includes itself: ${[...stack, i.name].join(" → ")}`)
       if (stack.length >= MAX_DEPTH) throw new Error(`Includes go more than ${MAX_DEPTH} deep at "${i.name}" (${stack.join(" → ")})`)
+      const key = `${i.name}@${i.version || ""}`
+      if (done.has(key)) continue
       const row = rowOf(d, i.name)
       if (!row) continue
       const v = i.version && i.version !== row.version ? versionRow(d, row.id, i.version) : row
       if (v) walk(v.body, [...stack, i.name])
+      done.add(key)
     }
   }
   walk(body, [name])
 }
 
 // Variables across the prompt and what it includes. A broken include doesn't hide its own vars.
-function varsOf(d, name, body) {
+function varsOf(d, name, body, res) {
+  if (res?.text !== undefined) return store.variablesIn(res.text)
   try { return store.variablesIn(resolveVersion(d, name, { body }).text) } catch { return store.variablesIn(body) }
 }
 
+// The draft filled in, or the error that stops it, so one read fills it in once.
+function tryResolve(d, row) {
+  try { return resolveVersion(d, row.name, row) } catch (e) { return { error: e.message } }
+}
+
 // Where a prompt stands: its approved release (if any), and whether the draft differs from it.
-function releaseStatus(d, row) {
+function releaseStatus(d, row, res = tryResolve(d, row)) {
   const rel = releaseRow(d, row.id)
-  let hash = null, error = null
-  try { hash = resolveVersion(d, row.name, row).hash } catch (e) { error = e.message }
+  const hash = res.hash ?? null, error = res.error ?? null
   if (!rel) return { approved: null, hash: shortHash(hash), changed: null, error }
   return {
     approved: { version: rel.version, hash: shortHash(rel.hash), at: rel.approved_at, by: rel.approved_by || null, note: rel.note || "" },
@@ -814,6 +846,7 @@ export async function approvePrompt(ref, { expectVersion, expectHash, by = appro
       .run(row.id, version, res.hash, res.text, res.length, JSON.stringify(res.requires), JSON.stringify(res.includes), now(), by || null, note)
     return {
       name: r.name, version, hash: shortHash(res.hash), changed: true, latest: row.version,
+      includes: res.includes.filter((i, n, all) => all.findIndex((j) => j.name === i.name) === n).map((i) => ({ name: i.name, version: i.version })),
       unapproved_includes: res.includes.filter((i) => !i.approved && !i.pinned).map((i) => i.name),
     }
   })
@@ -873,7 +906,7 @@ export async function testPrompt(ref, { vars = {}, inputs = [], release = false 
   const row = d.prepare("SELECT * FROM prompts WHERE id = ? AND created_at = ?").get(r.prompt.id, r.prompt.created)
   if (!row) throw new Error(`"${r.prompt.name}" was deleted while it ran`)
   const { lastInsertRowid } = d.prepare("INSERT INTO prompt_runs (prompt_id, version, hash, model, inputs, vars, output, finish, checks, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(row.id, r.prompt.version, r.hash, res.model, JSON.stringify(meta), JSON.stringify(vars), res.content, res.finish, JSON.stringify(checks), now())
+    .run(row.id, r.prompt.version, r.hash, res.model, JSON.stringify(meta), JSON.stringify(vars), res.content.trim(), res.finish, JSON.stringify(checks), now())
   return getRun(Number(lastInsertRowid))
 }
 
@@ -1043,7 +1076,7 @@ export async function exportLibrary(dir, { all = false, force = false } = {}) {
     const p = await getPrompt(name)
     // Only the latest text travels, and an import numbers versions from 1: a pin to any other
     // version would point at different text (or nothing) on the other machine.
-    for (const i of p.includes) if (i.version && i.version !== rowOf(d, i.name)?.version) pinned.push({ name, include: `${i.name}@${i.version}` })
+    for (const i of p.includes) if (i.version) pinned.push({ name, include: `${i.name}@${i.version}` })
     const text = toMarkdown(p)
     const cur = await store.readText(file)
     if (cur === text) { same.push(name); continue }

@@ -1297,7 +1297,16 @@ async function cmdLibrary(sub, rest) {
       const cur = await L.getPrompt(name)
       const metaOnly = ["title", "description", "tag", "tool"].some((k) => opt[k] !== undefined) && opt.text === undefined && opt.file === undefined
       if (!metaOnly) fields.body = await libBody(name, cur.body, { piped: false })
-      const r = await L.savePrompt(fields, { create: false, expectVersion: cur.version })
+      let r
+      try {
+        r = await L.savePrompt(fields, { create: false, expectVersion: cur.version })
+      } catch (e) {
+        // Text typed in the editor is never lost: a refused save leaves it in a file to use again.
+        if (fields.body === undefined || opt.text !== undefined || (opt.file !== undefined && opt.file !== "-")) throw e
+        const keep = path.join(L.DIR, `unsaved-${name}-${Date.now()}.md`)
+        await fs.writeFile(keep, fields.body, { mode: 0o600, flag: "wx" })
+        die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}; after a look at the newer version: ws library edit ${name} --file ${JSON.stringify(keep)}`)
+      }
       return console.log(r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`)
     }
     fields.body = await libBody(name, "", { piped: true })

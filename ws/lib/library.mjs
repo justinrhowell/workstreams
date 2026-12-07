@@ -110,7 +110,14 @@ export async function openLibrary() {
     d = new DatabaseSync(DB_FILE)
     d.exec("PRAGMA busy_timeout = 5000")
     d.exec("PRAGMA foreign_keys = ON")
-    d.exec("PRAGMA journal_mode = WAL")
+    // Switching to WAL takes a lock the busy timeout doesn't wait for, so a process that loses
+    // the race on a new file tries again for a moment. Once it is WAL, it stays WAL.
+    for (let i = 0; d.prepare("PRAGMA journal_mode").get().journal_mode !== "wal"; i++) {
+      try { d.exec("PRAGMA journal_mode = WAL") } catch (e) {
+        if (i >= 50 || !/locked|busy/i.test(e.message)) throw e
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40)
+      }
+    }
   } catch (e) {
     try { d?.close() } catch {}
     throw new Error(`The prompt library ${store.tildify(DB_FILE)} can't be opened: ${e.message}`)
@@ -126,15 +133,19 @@ export async function openLibrary() {
   return db
 }
 
+// The version is read inside the write transaction: two processes opening a new database at
+// once (a hook-started agent and the board) must not both run the first migration.
 function migrate(d) {
-  const have = d.prepare("PRAGMA user_version").get().user_version
-  if (have > SCHEMA) throw new Error(`The prompt library ${store.tildify(DB_FILE)} was made by a newer ws (schema ${have}; this ws knows ${SCHEMA}). Update ws on this machine.`)
-  for (let v = have; v < SCHEMA; v++) {
-    tx(d, () => {
-      d.exec(MIGRATIONS[v])
-      d.exec(`PRAGMA user_version = ${v + 1}`)
-    })
-  }
+  const newer = (v) => new Error(`The prompt library ${store.tildify(DB_FILE)} was made by a newer ws (schema ${v}; this ws knows ${SCHEMA}). Update ws on this machine.`)
+  const first = d.prepare("PRAGMA user_version").get().user_version
+  if (first > SCHEMA) throw newer(first)
+  if (first === SCHEMA) return
+  tx(d, () => {
+    const have = d.prepare("PRAGMA user_version").get().user_version
+    if (have > SCHEMA) throw newer(have)
+    for (let v = have; v < SCHEMA; v++) d.exec(MIGRATIONS[v])
+    d.exec(`PRAGMA user_version = ${SCHEMA}`)
+  })
 }
 
 // Close the database (tests, and a process that wants its file released).

@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { promises as fs, existsSync } from "node:fs"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -258,4 +258,32 @@ test("sync never carries the library", async () => {
   assert.doesNotMatch(await fs.readFile(path.join(root, ".gitignore"), "utf-8"), /library/)
   git("add", "-A")
   assert.doesNotMatch(git("ls-files").stdout, /library/)
+})
+
+test("a new database opened by several processes at once is set up once", async () => {
+  const root = path.join(tmp, "race-root")
+  await fs.mkdir(root, { recursive: true })
+  const lib = new URL("../lib/library.mjs", import.meta.url).href
+  const runs = Array.from({ length: 6 }, () => new Promise((resolve) => {
+    const c = spawn(process.execPath, ["--input-type=module", "-e", `const L = await import(${JSON.stringify(lib)}); await L.listPrompts(); console.log("ok")`], { env: { ...process.env, WS_ROOT: root } })
+    let out = "", err = ""
+    c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (err += d))
+    c.on("close", (code) => resolve({ code, out, err }))
+  }))
+  for (const r of await Promise.all(runs)) assert.equal(r.code, 0, r.err)
+})
+
+test("an edit refused for a newer version keeps the editor's text", async () => {
+  await L.savePrompt({ name: "keep-me", title: "Keep", body: "One." })
+  const bin = path.join(tmp, "edbin")
+  await fs.mkdir(bin, { recursive: true })
+  // An "editor" that writes new text, and meanwhile someone else saves a version.
+  const lib = new URL("../lib/library.mjs", import.meta.url).href
+  await fs.writeFile(path.join(bin, "ed"), `#!/bin/sh\nprintf 'Mine.' > "$1"\n"${process.execPath}" --input-type=module -e 'const L = await import(${JSON.stringify(lib)}); await L.savePrompt({ name: "keep-me", body: "Theirs." })'\n`, { mode: 0o755 })
+  const r = ws(["lib", "edit", "keep-me"], { env: { EDITOR: path.join(bin, "ed") } })
+  assert.notEqual(r.status, 0)
+  assert.match(r.stderr, /changed since you read it[\s\S]*Your text is in/)
+  const kept = (await fs.readdir(L.DIR)).find((f) => f.startsWith("unsaved-keep-me-"))
+  assert.equal(await fs.readFile(path.join(L.DIR, kept), "utf-8"), "Mine.")
+  assert.equal((await L.getPrompt("keep-me")).body, "Theirs.")
 })

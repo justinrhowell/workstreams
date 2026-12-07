@@ -154,7 +154,11 @@ export async function ensureRepo(repo) {
   await ensureLines(path.join(repo.dir, ".gitattributes"), ATTRIBUTES, "ws: record files merge item by item (ws merge-driver)")
   if (repo.kind === "main") {
     await fs.mkdir(path.join(repo.dir, ".git", "info"), { recursive: true })
-    await ensureLines(path.join(repo.dir, ".git", "info", "exclude"), LOCAL_DIRS, "ws: this machine's own, never synced")
+    const exclude = path.join(repo.dir, ".git", "info", "exclude")
+    // An unanchored "library/" (an early build wrote it) also hid a workstream named library.
+    const cur = await store.readText(exclude)
+    if (cur && cur.split("\n").some((l) => l.trim() === "library/")) await store.writeFileAtomic(exclude, cur.split("\n").filter((l) => l.trim() !== "library/").join("\n"))
+    await ensureLines(exclude, LOCAL_DIRS, "ws: this machine's own, never synced")
   }
   if (!(await git(repo.dir, ["config", "user.email"])).stdout.trim()) {
     await set("user.name", `ws (${store.LOCAL.machine})`)

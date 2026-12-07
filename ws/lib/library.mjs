@@ -110,16 +110,24 @@ export function openLibrary() {
 
 // When the data folder is a sync clone, keep library/ out of it before the database exists,
 // whatever ws sync has or hasn't run here yet (a machine on an older ws would commit it).
+// A clone whose exclude can't be written gets no database: it could be committed and pushed.
 async function keepOutOfSync() {
   const info = path.join(store.ROOT, ".git", "info")
   if (!existsSync(path.join(store.ROOT, ".git"))) return
+  const file = path.join(info, "exclude")
   try {
     await fs.mkdir(info, { recursive: true })
-    const file = path.join(info, "exclude")
     const cur = (await store.readText(file)) || ""
-    if (cur.split("\n").some((l) => l.trim() === "/library/")) return
-    await fs.appendFile(file, `${cur && !cur.endsWith("\n") ? "\n" : ""}# ws: this machine's own, never synced\n/library/\n`)
-  } catch {}
+    const lines = cur.split("\n")
+    // An unanchored "library/" (an early build wrote it) also hid a workstream named library.
+    const kept = lines.filter((l) => l.trim() !== "library/")
+    if (kept.some((l) => l.trim() === "/library/") && kept.length === lines.length) return
+    let next = kept.join("\n")
+    if (!kept.some((l) => l.trim() === "/library/")) next += `${next && !next.endsWith("\n") ? "\n" : ""}# ws: this machine's own, never synced\n/library/\n`
+    await store.writeFileAtomic(file, next)
+  } catch (e) {
+    throw new Error(`The prompt library can't keep itself out of sync: ${store.tildify(file)} can't be written (${e.message}). Fix that file's permissions, then try again.`)
+  }
 }
 
 async function open() {
@@ -300,9 +308,9 @@ export async function listPrompts({ tag, archived = false } = {}) {
 }
 
 // Tags in use, with how many current prompts carry each.
-export async function listTags() {
+export async function listTags({ archived = false } = {}) {
   const d = await openLibrary()
-  return d.prepare("SELECT t.tag AS tag, COUNT(*) AS count FROM prompt_tags t JOIN prompts p ON p.id = t.prompt_id WHERE p.archived_at IS NULL GROUP BY t.tag ORDER BY t.tag").all().map((r) => ({ tag: r.tag, count: r.count }))
+  return d.prepare(`SELECT t.tag AS tag, COUNT(*) AS count FROM prompt_tags t JOIN prompts p ON p.id = t.prompt_id WHERE p.archived_at IS ${archived ? "NOT NULL" : "NULL"} GROUP BY t.tag ORDER BY t.tag`).all().map((r) => ({ tag: r.tag, count: r.count }))
 }
 
 // Search: every word must appear (any case) in the name, title, description, body or tags.

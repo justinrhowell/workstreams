@@ -1303,9 +1303,10 @@ async function cmdLibrary(sub, rest) {
       } catch (e) {
         // Text typed in the editor is never lost: a refused save leaves it in a file to use again.
         if (fields.body === undefined || opt.text !== undefined || (opt.file !== undefined && opt.file !== "-")) throw e
+        const stale = /changed since you read it/.test(e.message)
         const keep = path.join(L.DIR, `unsaved-${name}-${Date.now()}.md`)
         await fs.writeFile(keep, fields.body, { mode: 0o600, flag: "wx" })
-        die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}; after a look at the newer version: ws library edit ${name} --file ${JSON.stringify(keep)}`)
+        die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}. ${stale ? "After a look at the newer version" : "Once it is fixed"}: ws library edit ${name} --file ${JSON.stringify(keep)}`)
       }
       return console.log(r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`)
     }

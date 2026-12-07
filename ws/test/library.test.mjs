@@ -355,3 +355,32 @@ test("review fixes in the MCP tools", async () => {
     await client.close()
   }
 })
+
+test("round 2: an unwritable exclude stops the library; the old unanchored line is removed", async () => {
+  const clone = path.join(tmp, "locked-clone")
+  await fs.mkdir(clone, { recursive: true })
+  spawnSync("git", ["init", "-q", clone])
+  const info = path.join(clone, ".git", "info")
+  await fs.writeFile(path.join(info, "exclude"), "library/\n")
+  // The old line goes and the anchored one takes its place.
+  assert.equal(ws(["lib", "add", "x", "--text", "y"], { env: { WS_ROOT: clone } }).status, 0)
+  const ex = await fs.readFile(path.join(info, "exclude"), "utf-8")
+  assert.match(ex, /^\/library\/$/m)
+  assert.doesNotMatch(ex, /^library\/$/m)
+
+  const locked = path.join(tmp, "locked-clone-2")
+  await fs.mkdir(locked, { recursive: true })
+  spawnSync("git", ["init", "-q", locked])
+  await fs.chmod(path.join(locked, ".git", "info"), 0o500)
+  const r = ws(["lib", "add", "x", "--text", "y"], { env: { WS_ROOT: locked } })
+  await fs.chmod(path.join(locked, ".git", "info"), 0o700)
+  assert.notEqual(r.status, 0)
+  assert.match(r.stderr, /can't keep itself out of sync/)
+  assert.equal(existsSync(path.join(locked, "library", "prompts.db")), false)
+
+  // Tags in the archived view count archived prompts.
+  await L.savePrompt({ name: "tagged-old", body: "x", tags: ["vintage"] })
+  await L.archivePrompt("tagged-old")
+  assert.ok(!(await L.listTags()).some((t) => t.tag === "vintage"))
+  assert.deepEqual((await L.listTags({ archived: true })).find((t) => t.tag === "vintage"), { tag: "vintage", count: 1 })
+})

@@ -8,7 +8,7 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 - **Prompt library.** Reusable prompts are saved in a SQLite database on this machine (`library/prompts.db` in the data folder), with tags, `{{vars}}`, every earlier version and a record of each use.
   - **CLI:** `ws library` (also `ws lib`) with `add`, `edit`, `show <name>@N`, `find`, `tags`, `history`, `use`, `go`, `rename`, `rm`/`restore`/`purge`, `export` and `import`.
   - **MCP tools:** `ws_library_find`, `ws_library_get` and `ws_library_save`. Changing an existing prompt needs the version the agent read.
-  - **Board:** a Library tab to search, filter by tag, fill in and copy, edit, archive and create prompts.
+  - **Board:** a Library tab to search, filter by tag, fill in and copy, edit and create prompts, and to archive and restore them (the Archived filter lists archived ones).
 - `ws sync` keeps `library/` on each machine through the clone's `.git/info/exclude` and its own checks. The synced `.gitignore` is unchanged, so machines on 0.7 keep syncing. Use `ws library export`/`import` to move prompts between machines.
 
 **Upgrading:** the library needs Node 22.13 or newer (`node:sqlite`). Everything else still runs on any Node 22. Restart open agent sessions to load the new MCP tools, and rebuild the board (`ws board --rebuild`).

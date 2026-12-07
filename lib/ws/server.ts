@@ -274,7 +274,7 @@ export async function libraryData(q: string, tag: string, archived = false) {
   const query = q.trim().slice(0, 200)
   const t = tag.trim() || undefined
   const prompts = (query ? await library.findPrompts(query, { tag: t, archived }) : await library.listPrompts({ tag: t, archived })) as LibraryPrompt[]
-  return { prompts, tags: (await library.listTags()) as { tag: string; count: number }[], db: store.tildify(library.DB_FILE) as string }
+  return { prompts, tags: (await library.listTags({ archived })) as { tag: string; count: number }[], db: store.tildify(library.DB_FILE) as string }
 }
 
 export type Library = Awaited<ReturnType<typeof libraryData>>

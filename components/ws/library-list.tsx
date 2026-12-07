@@ -46,7 +46,7 @@ export function LibraryList() {
             placeholder="Search saved prompts…" onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery("") } }} />
         </div>
-        {data.tags.length > 0 && (
+        {(data.tags.length > 0 || tag !== "") && (
           <div role="group" aria-label="Show one tag" className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant={tag === "" ? "secondary" : "ghost"} className={CHIP} aria-pressed={tag === ""} onClick={() => setTag("")}>All</Button>
             {data.tags.map((t) => (

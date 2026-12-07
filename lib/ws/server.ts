@@ -266,7 +266,7 @@ export async function reviewAction(body: any) {
 const library: any = libraryModule
 export type LibraryPrompt = {
   name: string; title: string; description: string; tags: string[]; tool: string | null; version: number
-  vars: string[]; created: string; updated: string; archived: string | null; uses: number; last_used: string | null
+  token: string; vars: string[]; created: string; updated: string; archived: string | null; uses: number; last_used: string | null
   body?: string; excerpt?: string; latest?: number
 }
 
@@ -297,8 +297,8 @@ export async function libraryAction(body: any) {
     // A new prompt says so; a change names the version it was based on, so an edit made
     // meanwhile (from the CLI or an agent) is never overwritten unseen.
     if (body.create === true) return library.savePrompt(fields, { create: true })
-    if (!Number.isInteger(body.version)) throw new Error("version is required to change a prompt")
-    return library.savePrompt(fields, { create: false, expectVersion: body.version })
+    if (typeof body.token !== "string" && !Number.isInteger(body.version)) throw new Error("token (or version) is required to change a prompt")
+    return library.savePrompt(fields, { create: false, expectVersion: typeof body.token === "string" ? body.token : body.version })
   }
   if (body.action === "use") {
     const vars = Object.create(null)
@@ -306,7 +306,7 @@ export async function libraryAction(body: any) {
     // The version the panel shows, so what is copied is what was read.
     const version = Number.isInteger(body.version) ? body.version : undefined
     const { prompt, text: out } = await library.renderPrompt(name, vars, { version })
-    await library.recordUse(prompt.name, { via: "board", version: prompt.version })
+    await library.recordUse(prompt.name, { via: "board", version: prompt.version, id: prompt.id })
     return { text: out as string }
   }
   if (body.action === "archive") return library.archivePrompt(name, true)

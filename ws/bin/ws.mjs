@@ -1222,11 +1222,26 @@ async function libBody(name, current, { piped }) {
   return editPrompt(name, current, 0, "saving")
 }
 
-// The workstream a use belongs to: WS_ID when set (a session ws started), else this folder's.
+// The workstream a use belongs to: WS_ID when set (a session ws started; one merged since counts
+// for the workstream it went into, as the session hooks do), else this folder's.
 async function libWhere() {
-  if (process.env.WS_ID && store.ID_RE.test(process.env.WS_ID)) return process.env.WS_ID
-  try { return capture.matchWorkstream(await store.listWorkstreams({ logs: false }), process.cwd()).link || null } catch { return null }
+  try {
+    const list = await store.listWorkstreams({ logs: false })
+    const id = process.env.WS_ID
+    if (id && store.ID_RE.test(id)) return store.mergedInto(list, id) || id
+    return capture.matchWorkstream(list, process.cwd()).link || null
+  } catch { return process.env.WS_ID && store.ID_RE.test(process.env.WS_ID) ? process.env.WS_ID : null }
 }
+
+// Text typed in the editor is never lost: a save that fails leaves it in a file to use again.
+async function keepDraft(L, name, body, e, hint) {
+  const keep = path.join(L.DIR, `unsaved-${name}-${Date.now()}.md`)
+  await fs.mkdir(L.DIR, { recursive: true, mode: 0o700 })
+  await fs.writeFile(keep, body, { mode: 0o600, flag: "wx" })
+  die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}. ${hint}: ws library ${hint.startsWith("Under") ? "add <name>" : `edit ${name}`} --file ${JSON.stringify(keep)}`)
+}
+
+const tagOpt = () => { if (opt.tag === true) die("--tag needs a value"); return typeof opt.tag === "string" ? opt.tag : undefined }
 
 async function cmdLibrary(sub, rest) {
   const L = await library()
@@ -1238,7 +1253,7 @@ async function cmdLibrary(sub, rest) {
 
   if (sub === "ls" || sub === "list") {
     if (rest.length) die(`ws library ls takes no words (to search: ws library find ${rest.join(" ")})`)
-    const list = await L.listPrompts({ tag: typeof opt.tag === "string" ? opt.tag : undefined, archived: !!opt.all })
+    const list = await L.listPrompts({ tag: tagOpt(), archived: !!opt.all })
     if (opt.json) return console.log(JSON.stringify(list, null, 2))
     if (!list.length) {
       return console.log(opt.all ? "No archived prompts." : opt.tag ? `No prompts tagged "${opt.tag}".` : `The prompt library is empty. Save one:\n  ws library add <name> --title "What it's for" --text "The prompt…"\n  (or pipe it in, or leave out --text to write it in $EDITOR). {{name}} in a prompt marks a value to fill in.`)
@@ -1261,9 +1276,9 @@ async function cmdLibrary(sub, rest) {
   }
   if (sub === "find" || sub === "search") {
     if (!rest.length) die("ws library find needs words to look for")
-    const limit = opt.limit ? Number(opt.limit) : 50
+    const limit = opt.limit === undefined ? 50 : typeof opt.limit === "string" && /^\d+$/.test(opt.limit) ? Number(opt.limit) : NaN
     if (!Number.isInteger(limit) || limit < 1) die("--limit must be a whole number above 0")
-    const hits = await L.findPrompts(rest.join(" "), { tag: typeof opt.tag === "string" ? opt.tag : undefined, archived: !!opt.all, limit })
+    const hits = await L.findPrompts(rest.join(" "), { tag: tagOpt(), archived: !!opt.all, limit })
     if (opt.json) return console.log(JSON.stringify(hits, null, 2))
     if (!hits.length) return console.log(`No prompts match "${rest.join(" ")}".`)
     for (const p of hits) console.log(`${bold(p.name)}  ${p.title}${p.tags.length ? dim(`  ${p.tags.map((t) => `#${t}`).join(" ")}`) : ""}\n  ${dim(p.excerpt)}`)
@@ -1299,19 +1314,24 @@ async function cmdLibrary(sub, rest) {
       if (!metaOnly) fields.body = await libBody(name, cur.body, { piped: false })
       let r
       try {
-        r = await L.savePrompt(fields, { create: false, expectVersion: cur.version })
+        r = await L.savePrompt(fields, { create: false, expectVersion: cur.token })
       } catch (e) {
-        // Text typed in the editor is never lost: a refused save leaves it in a file to use again.
         if (fields.body === undefined || opt.text !== undefined || (opt.file !== undefined && opt.file !== "-")) throw e
-        const stale = /changed since you read it/.test(e.message)
-        const keep = path.join(L.DIR, `unsaved-${name}-${Date.now()}.md`)
-        await fs.writeFile(keep, fields.body, { mode: 0o600, flag: "wx" })
-        die(`ws: ${e.message}\nYour text is in ${store.tildify(keep)}. ${stale ? "After a look at the newer version" : "Once it is fixed"}: ws library edit ${name} --file ${JSON.stringify(keep)}`)
+        await keepDraft(L, name, fields.body, e, /changed since|different prompt/.test(e.message) ? "After a look at the newer version" : "Once it is fixed")
       }
       return console.log(r.changed ? `Saved ${name} as version ${r.version}.` : r.restored ? `Restored ${name} (no change to its text).` : `No change; ${name} stays at version ${r.version}.`)
     }
+    // A name that is taken is refused before anyone types a prompt for it.
+    if ((await L.promptVersion(name)) !== null) die(`ws: A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
+    const typed = opt.text === undefined && opt.file === undefined && process.stdin.isTTY
     fields.body = await libBody(name, "", { piped: true })
-    const r = await L.savePrompt(fields, { create: true })
+    let r
+    try {
+      r = await L.savePrompt(fields, { create: true })
+    } catch (e) {
+      if (!typed) throw e
+      await keepDraft(L, name, fields.body, e, "Under a free name")
+    }
     const p = await L.getPrompt(name)
     return console.log(`Saved ${name} (version ${r.version})${p.vars.length ? `; it needs ${p.vars.join(", ")}` : ""}. ws library use ${name}${p.vars.map((v) => ` ${v}=…`).join("")}`)
   }
@@ -1320,7 +1340,7 @@ async function cmdLibrary(sub, rest) {
     const { prompt, text } = await L.renderPrompt(name, libVars(sub, rest.slice(1)))
     if (prompt.archived) console.error(dim(`(${prompt.name} is archived)`))
     process.stdout.write(`${text}\n`)
-    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version })
+    await L.recordUse(prompt.name, { via: "cli", workstream: await libWhere(), version: prompt.version, id: prompt.id })
     if (!opt["no-copy"] && copy(text)) console.error(dim("\n(copied to clipboard)"))
     return
   }
@@ -1334,7 +1354,8 @@ async function cmdLibrary(sub, rest) {
     const env = { ...process.env }
     delete env.WS_ID
     const owner = capture.matchWorkstream(await store.listWorkstreams({ logs: false }), cwd).link
-    await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version })
+    // Recording the use never stops the launch (the prompt may have been renamed meanwhile).
+    try { await L.recordUse(prompt.name, { via: "go", workstream: owner || null, tool: t, version: prompt.version, id: prompt.id }) } catch (e) { console.error(dim(`(use not recorded: ${e.message})`)) }
     L.closeLibrary()
     console.error(dim(`→ ${t} in ${store.tildify(cwd)} (prompt ${name}${owner ? `; filed under ${owner}, this folder's workstream` : ""})`))
     return launch(t, launchArgv(t, edited, { title: prompt.title }), cwd, env)

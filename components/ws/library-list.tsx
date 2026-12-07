@@ -114,10 +114,14 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
   if (!p) return <p role="status" className="p-3 text-xs text-muted-foreground">Loading…</p>
   if (editing) return <div className="border-t bg-muted/20 p-3"><PromptForm prompt={p} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); read(); onChange() }} /></div>
 
-  const missing = p.vars.filter((v) => !vars[v]?.length)
+  // Only values the prompt shown asks for (a var removed in an edit is dropped), read as own
+  // keys, so a var named like an object built-in ({{constructor}}) starts empty.
+  const valueOf = (v: string) => (Object.hasOwn(vars, v) ? vars[v] : "")
+  const missing = p.vars.filter((v) => !valueOf(v).length)
   async function copy() {
     try {
-      const r = await api.libraryAct<{ text: string }>({ action: "use", name, vars, version: p!.version })
+      const send = Object.fromEntries(p!.vars.map((v) => [v, valueOf(v)]))
+      const r = await api.libraryAct<{ text: string }>({ action: "use", name, vars: send, version: p!.version })
       await navigator.clipboard.writeText(r.text)
       toast.success("Copied")
       onChange()
@@ -143,7 +147,7 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
           {p.vars.map((v) => (
             <label key={v} className="flex items-center gap-2 text-xs">
               <span className="w-24 shrink-0 truncate font-mono text-muted-foreground">{v}</span>
-              <Input className="h-7" value={vars[v] || ""} onChange={(e) => setVars({ ...vars, [v]: e.target.value })} />
+              <Input className="h-7" value={valueOf(v)} onChange={(e) => setVars({ ...vars, [v]: e.target.value })} />
             </label>
           ))}
         </div>
@@ -181,11 +185,12 @@ function PromptForm({ prompt, onCancel, onSaved }: { prompt?: LibraryPrompt; onC
     setBusy(true)
     try {
       const n = prompt ? prompt.name : name || slug(title)
-      const r = await api.libraryAct<{ version: number; changed: boolean }>({
+      const r = await api.libraryAct<{ version: number; changed: boolean; restored?: boolean }>({
         action: "save", name: n, title, description, tags, tool, body,
-        ...(prompt ? { version: prompt.version } : { create: true }),
+        ...(prompt ? { token: prompt.token } : { create: true }),
       })
-      toast.success(prompt ? (r.changed ? `Saved as version ${r.version}` : "No change") : `Saved ${n}`)
+      // Saving an archived prompt restores it, changed or not.
+      toast.success(prompt ? `${r.changed ? `Saved as version ${r.version}` : "No change to the text"}${r.restored ? "; restored from the archive" : ""}` : `Saved ${n}`)
       onSaved(n)
     } catch (err) {
       toast.error(errorText(err))

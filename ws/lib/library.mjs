@@ -254,12 +254,28 @@ function checkFields({ title, description, body, tool }) {
 
 const TAGS_OF = "SELECT tag FROM prompt_tags WHERE prompt_id = ? ORDER BY tag"
 
+// Several reads from one snapshot, so a prompt's row and its tags always come from the same save.
+function snapshot(d, fn) {
+  d.exec("BEGIN")
+  try { return fn() } finally { try { d.exec("COMMIT") } catch {} }
+}
+
+// What a save names to change a prompt: its version, and which prompt it is. A prompt renamed away
+// and another made under its name starts at version 1 again; the token tells the two apart.
+export const tokenOf = (row) => `${row.version}.${Date.parse(row.created_at).toString(36)}`
+export function parseToken(t) {
+  if (typeof t === "number") return { version: t, created: null }
+  const m = /^(\d+)(?:\.([0-9a-z]+))?$/.exec(String(t ?? "").trim())
+  if (!m) throw new Error(`"${t}" is not a version (a number, or the token a read returned, like 3.mf2k1x0)`)
+  return { version: Number(m[1]), created: m[2] ? parseInt(m[2], 36) : null }
+}
+
 function shape(d, row, { body = true } = {}) {
   if (!row) return null
   const tags = d.prepare(TAGS_OF).all(row.id).map((r) => r.tag)
   const out = {
     name: row.name, title: row.title, description: row.description, tags, tool: row.tool || null,
-    version: row.version, vars: store.variablesIn(row.body),
+    version: row.version, token: tokenOf(row), vars: store.variablesIn(row.body),
     created: row.created_at, updated: row.updated_at, archived: row.archived_at || null,
     uses: row.use_count, last_used: row.last_used_at || null,
   }
@@ -286,15 +302,18 @@ export async function getPrompt(ref, { version } = {}) {
   const d = await openLibrary()
   const r = parseRef(ref)
   version ??= r.version
-  const row = rowOf(d, r.name)
-  if (!row) throw noPrompt(d, r.name)
-  const out = shape(d, row)
-  if (version !== undefined && version !== row.version) {
-    const v = d.prepare("SELECT * FROM prompt_versions WHERE prompt_id = ? AND version = ?").get(row.id, version)
-    if (!v) throw new Error(`"${r.name}" has no version ${version} (it is at version ${row.version}; ws library history ${r.name})`)
-    Object.assign(out, { title: v.title, description: v.description, body: v.body, tool: v.tool || null, tags: JSON.parse(v.tags), version: v.version, vars: store.variablesIn(v.body), updated: v.created_at, latest: row.version })
-  }
-  return out
+  return snapshot(d, () => {
+    const row = rowOf(d, r.name)
+    if (!row) throw noPrompt(d, r.name)
+    const out = shape(d, row)
+    out.id = row.id
+    if (version !== undefined && version !== row.version) {
+      const v = d.prepare("SELECT * FROM prompt_versions WHERE prompt_id = ? AND version = ?").get(row.id, version)
+      if (!v) throw new Error(`"${r.name}" has no version ${version} (it is at version ${row.version}; ws library history ${r.name})`)
+      Object.assign(out, { title: v.title, description: v.description, body: v.body, tool: v.tool || null, tags: JSON.parse(v.tags), version: v.version, vars: store.variablesIn(v.body), updated: v.created_at, latest: row.version })
+    }
+    return out
+  })
 }
 
 // Every prompt (without bodies), newest edit first. tag: only those with the tag.
@@ -303,8 +322,7 @@ export async function listPrompts({ tag, archived = false } = {}) {
   const where = [archived ? "p.archived_at IS NOT NULL" : "p.archived_at IS NULL"]
   const args = []
   if (tag) { where.push("EXISTS (SELECT 1 FROM prompt_tags t WHERE t.prompt_id = p.id AND t.tag = ?)"); args.push(String(tag).toLowerCase()) }
-  const rows = d.prepare(`SELECT p.* FROM prompts p WHERE ${where.join(" AND ")} ORDER BY p.updated_at DESC, p.name`).all(...args)
-  return rows.map((r) => shape(d, r, { body: false }))
+  return snapshot(d, () => d.prepare(`SELECT p.* FROM prompts p WHERE ${where.join(" AND ")} ORDER BY p.updated_at DESC, p.name`).all(...args).map((r) => shape(d, r, { body: false })))
 }
 
 // Tags in use, with how many current prompts carry each.
@@ -323,6 +341,7 @@ export function words(q) {
 export async function findPrompts(query, { tag, archived = false, limit = 50 } = {}) {
   const d = await openLibrary()
   const ws = words(query)
+  return snapshot(d, () => {
   const rows = d.prepare(`SELECT * FROM prompts WHERE ${archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"}`).all()
   const hits = []
   for (const r of rows) {
@@ -340,6 +359,7 @@ export async function findPrompts(query, { tag, archived = false, limit = 50 } =
     p.excerpt = excerpt(h.row.body, ws)
     delete p.body
     return p
+  })
   })
 }
 
@@ -372,18 +392,20 @@ export async function promptHistory(name) {
 // Save a prompt. A new name creates it (title and body required). An existing one gets a new
 // version, but only when something changed; fields left undefined keep their value.
 //   create: true   refuse if the name exists;   false: refuse if it doesn't
-//   expectVersion  refuse if the prompt is no longer at this version (someone saved since)
+//   expectVersion  refuse if the prompt is no longer at this version (someone saved since); a token
+//                  from a read (tokenOf) also refuses a different prompt that now has the name
 export async function savePrompt({ name, title, description, body, tags, tool }, { create, expectVersion } = {}) {
   const d = await openLibrary()
   checkName(name)
   const f = checkFields({ title, description, body, tool })
   const t = parseTags(tags)
+  const expect = expectVersion === undefined || expectVersion === null ? null : parseToken(expectVersion)
   return tx(d, () => {
     const row = rowOf(d, name)
     const at = now()
     if (!row) {
       if (create === false) throw noPrompt(d, name)
-      if (expectVersion !== undefined && expectVersion !== null && expectVersion !== 0) throw new Error(`No prompt "${name}" any more; it can't be at version ${expectVersion}`)
+      if (expect && expect.version !== 0) throw new Error(`No prompt "${name}" any more; it can't be at version ${expect.version}`)
       if (!f.body) throw new Error(`A new prompt needs a body`)
       const ttl = f.title || name
       const { lastInsertRowid: id } = d.prepare("INSERT INTO prompts (name, title, description, body, tool, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)")
@@ -394,8 +416,11 @@ export async function savePrompt({ name, title, description, body, tags, tool },
       return { name, version: 1, created: true, changed: true }
     }
     if (create === true) throw new Error(`A prompt named "${name}" already exists (ws library edit ${name} changes it)`)
-    if (expectVersion !== undefined && expectVersion !== null && expectVersion !== row.version) {
-      throw new Error(`"${name}" changed since you read it (now at version ${row.version}, not ${expectVersion}). Read it again, then save.`)
+    if (expect && expect.created !== null && expect.created !== Date.parse(row.created_at)) {
+      throw new Error(`"${name}" is a different prompt from the one you read (it was renamed or deleted, and another now has the name). Read it again, then save.`)
+    }
+    if (expect && expect.version !== row.version) {
+      throw new Error(`"${name}" changed since you read it (now at version ${row.version}, not ${expect.version}). Read it again, then save.`)
     }
     const curTags = d.prepare(TAGS_OF).all(row.id).map((r) => r.tag)
     const next = {
@@ -465,10 +490,11 @@ export async function renderPrompt(ref, vars = {}, { version } = {}) {
   return { prompt: p, text: store.fillVars(p.body, vars) }
 }
 
-export async function recordUse(name, { via = "cli", workstream, tool, version } = {}) {
+// A use is recorded against the prompt read (id, from getPrompt), so a rename meanwhile doesn't lose it.
+export async function recordUse(name, { via = "cli", workstream, tool, version, id } = {}) {
   const d = await openLibrary()
   if (!VIA.includes(via)) throw new Error(`via must be one of ${VIA.join(", ")}`)
-  const row = rowOf(d, name)
+  const row = id !== undefined ? d.prepare("SELECT * FROM prompts WHERE id = ?").get(id) : rowOf(d, name)
   if (!row) throw noPrompt(d, name)
   const at = now()
   tx(d, () => {

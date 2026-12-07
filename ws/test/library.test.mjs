@@ -220,10 +220,10 @@ test("the MCP tools", async () => {
     assert.match((await call("ws_library_save", { name: "mcp-one", title: "From an agent", body: "Check {{url}}.", tags: ["web"] })).text, /Saved mcp-one \(version 1\)/)
     const refused = await call("ws_library_save", { name: "mcp-one", body: "Changed." })
     assert.equal(refused.error, true)
-    assert.match(refused.text, /expect_version: 1/)
+    assert.match(refused.text, /expect_version set to the token/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "Check {{url}} twice.", expect_version: 1 })).text, /version 2/)
     assert.match((await call("ws_library_save", { name: "mcp-one", body: "x", expect_version: 1 })).text, /changed since you read it/)
-    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2\) From an agent \[web\] needs: url/)
+    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2, token 2\.[0-9a-z]+\) From an agent \[web\] needs: url/)
     assert.match((await call("ws_library_find", {})).text, /code-review/)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { url: "example.test" } })).text, /Check example\.test twice\./)
     assert.match((await call("ws_library_get", { name: "mcp-one", vars: { nope: "1" } })).text, /has no {{nope}}/)
@@ -383,4 +383,31 @@ test("round 2: an unwritable exclude stops the library; the old unanchored line 
   await L.archivePrompt("tagged-old")
   assert.ok(!(await L.listTags()).some((t) => t.tag === "vintage"))
   assert.deepEqual((await L.listTags({ archived: true })).find((t) => t.tag === "vintage"), { tag: "vintage", count: 1 })
+})
+
+test("CodeRabbit: identity tokens, uses across a rename, option values, a taken name before the editor", async () => {
+  await L.savePrompt({ name: "ident", title: "First", body: "First body." })
+  const first = await L.getPrompt("ident")
+  assert.match(first.token, /^1\.[0-9a-z]+$/)
+  // Renamed away, and a new prompt takes the name at version 1: the old token is refused.
+  await L.renamePrompt("ident", "ident-old")
+  await new Promise((r) => setTimeout(r, 5))
+  await L.savePrompt({ name: "ident", title: "Second", body: "Second body." })
+  await assert.rejects(L.savePrompt({ name: "ident", body: "Stale edit." }, { expectVersion: first.token }), /different prompt/)
+  assert.equal((await L.getPrompt("ident")).body, "Second body.")
+  const second = await L.getPrompt("ident")
+  assert.equal((await L.savePrompt({ name: "ident", body: "Fresh edit." }, { expectVersion: second.token })).version, 2)
+  await assert.rejects(L.savePrompt({ name: "ident", body: "x" }, { expectVersion: "nonsense!" }), /is not a version/)
+
+  // A use is recorded against the prompt read, even after a rename.
+  await L.renamePrompt("ident-old", "ident-older")
+  await L.recordUse("ident-old", { via: "cli", id: first.id })
+  assert.equal((await L.getPrompt("ident-older")).uses, 1)
+
+  assert.match(ws(["lib", "ls", "--tag"]).stderr, /--tag needs a value/)
+  assert.match(ws(["lib", "find", "x", "--limit"]).stderr, /--limit must be/)
+  // A taken name is refused before the editor runs (EDITOR=false would fail otherwise).
+  const r = ws(["lib", "add", "ident"])
+  assert.match(r.stderr, /already exists/)
+  assert.doesNotMatch(r.stderr, /editor/)
 })

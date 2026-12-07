@@ -156,9 +156,10 @@ export async function ensureRepo(repo) {
     await fs.mkdir(path.join(repo.dir, ".git", "info"), { recursive: true })
     const exclude = path.join(repo.dir, ".git", "info", "exclude")
     // An unanchored "library/" (an early build wrote it) also hid a workstream named library.
+    // The anchored line goes in first, so no moment leaves library/ without a rule.
+    await ensureLines(exclude, LOCAL_DIRS, "ws: this machine's own, never synced")
     const cur = await store.readText(exclude)
     if (cur && cur.split("\n").some((l) => l.trim() === "library/")) await store.writeFileAtomic(exclude, cur.split("\n").filter((l) => l.trim() !== "library/").join("\n"))
-    await ensureLines(exclude, LOCAL_DIRS, "ws: this machine's own, never synced")
   }
   if (!(await git(repo.dir, ["config", "user.email"])).stdout.trim()) {
     await set("user.name", `ws (${store.LOCAL.machine})`)

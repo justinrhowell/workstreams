@@ -772,6 +772,20 @@ export async function purgePrompt(name) {
   })
 }
 
+// The requirements, written as instructions after the prompt, so the model sees what the output is
+// checked against. Nothing is added when a prompt has none.
+export function requirementsBlock(length = "", requires = []) {
+  const lines = []
+  if (length) lines.push(`Length: ${length}.`)
+  for (const r of requires) {
+    const q = requirementOf(r)
+    if (q.kind === "table") lines.push(`Include a Markdown table with these columns: ${q.columns.join(", ")}.`)
+    else if (q.kind === "mention") lines.push(`Mention "${q.phrase}".`)
+    else lines.push(/[.!?]$/.test(r) ? r : `${r}.`)
+  }
+  return lines.length ? `\n\nThe output must meet these requirements:\n${lines.map((l) => `- ${l}`).join("\n")}` : ""
+}
+
 // The text a use gets, before {{vars}} are filled: the approved release when there is one,
 // else the draft. version: that version (includes filled in as they are now); draft: the latest.
 //   state  "approved"   the release, and the draft is the same
@@ -801,9 +815,11 @@ export async function resolvePrompt(ref, { version, draft = false } = {}) {
     // Title, tool, tags and description of the version served, not the draft's.
     const vrow = out.version === row.version ? null : versionRow(d, row.id, out.version)
     const meta = vrow ? { title: vrow.title, description: vrow.description, tool: vrow.tool || null, tags: JSON.parse(vrow.tags) } : {}
+    // Uses and test runs get the requirements with the prompt (the hash already covers them).
+    const text = `${out.text}${requirementsBlock(out.length, out.requires)}`
     return {
-      prompt: { ...p, ...meta, version: out.version, latest: row.version, length: out.length, requires: out.requires, vars: store.variablesIn(out.text) },
-      text: out.text, hash: out.hash, state: out.state, includes: out.includes,
+      prompt: { ...p, ...meta, version: out.version, latest: row.version, length: out.length, requires: out.requires, vars: store.variablesIn(text) },
+      text, hash: out.hash, state: out.state, includes: out.includes,
       release: rel ? { version: rel.version, hash: shortHash(rel.hash), at: rel.approved_at, by: rel.approved_by || null } : null,
     }
   })

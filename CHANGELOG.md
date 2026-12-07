@@ -4,6 +4,9 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+### Changed
+- **Prompt requirements are sent with the prompt.** A prompt's target length and requirements are added after its text in every use (`use`, `go`, the MCP tools, the board's Copy) and test run, so the model sees what the output is checked against. Editing still shows the text as written.
+
 ### Added
 - **Prompt library.** Reusable prompts are saved in a SQLite database on this machine (`library/prompts.db` in the data folder), with tags, `{{vars}}`, every earlier version and a record of each use.
   - **CLI:** `ws library` (also `ws lib`) with `add`, `edit`, `show <name>@N`, `find`, `tags`, `history`, `use`, `go`, `rename`, `rm`/`restore`/`purge`, `export` and `import`.

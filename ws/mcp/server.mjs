@@ -494,8 +494,8 @@ const mcpWhere = async () => {
   if (!wsId || !store.ID_RE.test(wsId)) return null
   try { return store.mergedInto(await store.listWorkstreams({ logs: false }), wsId) || wsId } catch { return wsId }
 }
-// The target length and requirements, shown when reading a prompt to change it. A use doesn't get
-// them: they are checks on the output (ws library test), and an agent sees what a test run sees.
+// The target length and requirements, shown when reading a prompt to change it. A use gets them
+// as part of the prompt's text (the same text a test run sends).
 const reqs = (p) => (p.length || p.requires?.length ? `\n  Output requirements:${p.length ? `\n  - length: ${p.length}` : ""}${(p.requires || []).map((r) => `\n  - ${r}`).join("")}` : "")
 const fmtPrompt = (p, { token = true } = {}) => `${p.name} (v${p.version}${token && p.token && !p.latest ? `, token ${p.token}` : ""}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
 

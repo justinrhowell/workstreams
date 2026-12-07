@@ -612,7 +612,7 @@ test("test runs: the draft runs on inputs, the output and checks are kept, input
     await L.savePrompt({ name: "run-p", body: "Summarize briefly for {{who}}." })
     const run = await L.testPrompt("run-p", { vars: { who: "the team" }, inputs: [{ name: "notes.txt", text: "SECRET source text" }] })
     const sent = model.seen.at(-1).messages.at(-1).content
-    assert.match(sent, /^Summarize briefly for the team\.\n\n---\nSource: notes\.txt\n\nSECRET source text$/)
+    assert.match(sent, /^Summarize briefly for the team\.\n\nThe output must meet these requirements:\n- Length: up to 20 words\.\n- Include a Markdown table with these columns: Item, Owner\.\n- Mention "risk"\.\n\n---\nSource: notes\.txt\n\nSECRET source text$/)
     assert.equal(run.version, 2)
     assert.deepEqual(run.checks.map((c) => c.ok), [true, true, false])
     assert.equal(run.inputs[0].name, "notes.txt")
@@ -679,7 +679,7 @@ test("the MCP tools: uses get the release; saves are drafts; rate", async () => 
   const call = async (name, args = {}) => (await client.callTool({ name, arguments: args })).content[0].text
   try {
     const got = await call("ws_library_get", { name: "mcp-rel", vars: { x: "a" } })
-    assert.match(got, /approved release \(version 1\)[\s\S]*Approved a\./)
+    assert.match(got, /approved release \(version 1\)[\s\S]*Approved a\.\n\nThe output must meet these requirements:\n- Length: about 50 words\.\n- Mention "alpha"\./)
     const edit = await call("ws_library_get", { name: "mcp-rel", use: false })
     assert.match(edit, /token 2\.[\s\S]*this draft has changed since[\s\S]*Draft \{\{x\}\}\./)
     const tok = /token (\S+)\)/.exec(edit)[1]
@@ -776,4 +776,20 @@ test("CodeRabbit on #47: purge checks paths through archived prompts; an older v
   await L.savePrompt({ name: "cr-tool", title: "Two", body: "Two.", tool: "claude" })
   const r = await L.resolvePrompt("cr-tool@1")
   assert.deepEqual([r.prompt.title, r.prompt.tool], ["One", "codex"])
+})
+
+test("requirements go with the prompt to every use", async () => {
+  assert.equal(L.requirementsBlock("", []), "")
+  assert.equal(L.requirementsBlock("300-500 words", ["table: A | B", "mention: risks", "Ends with next steps", "Formal tone."]),
+    "\n\nThe output must meet these requirements:\n- Length: 300-500 words.\n- Include a Markdown table with these columns: A, B.\n- Mention \"risks\".\n- Ends with next steps.\n- Formal tone.")
+  await L.savePrompt({ name: "req-use", title: "R", body: "Write about {{x}}.", requires: ["mention: alpha"] })
+  assert.equal((await L.renderPrompt("req-use", { x: "y" })).text, "Write about y.\n\nThe output must meet these requirements:\n- Mention \"alpha\".")
+  await L.approvePrompt("req-use")
+  await L.savePrompt({ name: "req-use", requires: ["mention: beta"] })
+  // The release keeps the requirements it was approved with; the draft has its own.
+  assert.match((await L.renderPrompt("req-use", { x: "y" })).text, /Mention "alpha"/)
+  assert.match((await L.renderPrompt("req-use", { x: "y" }, { draft: true })).text, /Mention "beta"/)
+  assert.match(ws(["library", "use", "req-use", "x=y", "--no-copy"]).stdout, /- Mention "alpha"\./)
+  // Editing reads the text as written, without the block.
+  assert.equal((await L.getPrompt("req-use")).body, "Write about {{x}}.")
 })

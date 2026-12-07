@@ -476,6 +476,8 @@ test("a schema 1 library with data is upgraded in place", async () => {
   d.prepare("INSERT INTO prompts (name, title, body, version, created_at, updated_at, use_count) VALUES ('old', 'Old', 'Old {{x}} body.', 2, ?, ?, 3)").run(at, at)
   d.prepare("INSERT INTO prompt_versions (prompt_id, version, title, body, tags, created_at) VALUES (1, 1, 'Old', 'First.', '[]', ?), (1, 2, 'Old', 'Old {{x}} body.', '[]', ?)").run(at, at)
   d.prepare("INSERT INTO prompt_uses (prompt_id, version, used_at, via) VALUES (1, 2, ?, 'cli')").run(at)
+  d.prepare("INSERT INTO prompts (name, title, body, version, created_at, updated_at) VALUES ('lit', 'Lit', 'Keep {{> as-is}} here.', 1, ?, ?)").run(at, at)
+  d.prepare("INSERT INTO prompt_versions (prompt_id, version, title, body, tags, created_at) VALUES (2, 1, 'Lit', 'Keep {{> as-is}} here.', '[]', ?)").run(at)
   d.exec("PRAGMA user_version = 1")
   d.close()
   const env = { WS_ROOT: root }
@@ -486,6 +488,10 @@ test("a schema 1 library with data is upgraded in place", async () => {
   assert.equal(p.uses, 3)
   assert.deepEqual([p.length, p.requires, p.release.approved], ["", [], null])
   assert.equal(ws(["library", "approve", "old"], { env }).status, 0)
+  // Text saved before includes existed keeps a "{{>" as written.
+  const lit = ws(["library", "use", "lit", "--no-copy"], { env })
+  assert.equal(lit.status, 0, lit.stderr)
+  assert.match(lit.stdout, /Keep \{\{> as-is\}\} here\./)
   assert.match(ws(["library", "history", "old"], { env }).stdout, /v2 .*✓ approved/)
   const d2 = new DatabaseSync(path.join(root, "library", "prompts.db"))
   assert.equal(d2.prepare("PRAGMA user_version").get().user_version, 2)
@@ -558,7 +564,7 @@ test("includes: filled in, pinned, frozen into a release, and checked on save", 
   await assert.rejects(L.savePrompt({ name: "inc-self", title: "S", body: "{{> inc-self}}" }), /isn't in the library|includes itself/)
   // Renaming or archiving an included prompt says who includes it; purging it is refused.
   assert.deepEqual((await L.archivePrompt("inc-pin")).dependents.map((x) => x.name), ["inc-main"])
-  await assert.rejects(L.purgePrompt("inc-pin"), /included by inc-main/)
+  await assert.rejects(L.purgePrompt("inc-pin"), /still filled in by inc-main/)
   await L.archivePrompt("inc-pin", false)
   const rn = await L.renamePrompt("inc-pin", "inc-pinned")
   assert.deepEqual(rn.dependents.map((x) => x.name), ["inc-main"])
@@ -754,4 +760,20 @@ test("review round 2: shared includes are filled once and counted once; pins all
   // A "{{>" that doesn't close is refused too.
   await assert.rejects(L.savePrompt({ name: "r2-bad", title: "B", body: "x {{> missing}" }), /isn't an include/)
   await assert.rejects(L.savePrompt({ name: "r2-bad", title: "B", body: "x {{> missing" }), /isn't an include/)
+})
+
+test("CodeRabbit on #47: purge checks paths through archived prompts; an older version brings its own title and tool", async () => {
+  await L.savePrompt({ name: "cr-leaf", title: "Leaf", body: "Leaf." })
+  await L.savePrompt({ name: "cr-mid", title: "Mid", body: "{{> cr-leaf}}" })
+  await L.savePrompt({ name: "cr-top", title: "Top", body: "{{> cr-mid}}" })
+  await L.archivePrompt("cr-mid")
+  await L.archivePrompt("cr-leaf")
+  await assert.rejects(L.purgePrompt("cr-leaf"), /still filled in by cr-top/)
+  await L.approvePrompt("cr-top") // its release is frozen and doesn't need cr-leaf
+  await L.archivePrompt("cr-top")
+  assert.equal((await L.purgePrompt("cr-leaf")).purged, true)
+  await L.savePrompt({ name: "cr-tool", title: "One", body: "One.", tool: "codex" })
+  await L.savePrompt({ name: "cr-tool", title: "Two", body: "Two.", tool: "claude" })
+  const r = await L.resolvePrompt("cr-tool@1")
+  assert.deepEqual([r.prompt.title, r.prompt.tool], ["One", "codex"])
 })

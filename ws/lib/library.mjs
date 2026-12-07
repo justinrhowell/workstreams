@@ -92,6 +92,11 @@ export const MIGRATIONS = [
    ALTER TABLE prompts ADD COLUMN requires TEXT NOT NULL DEFAULT '[]';
    ALTER TABLE prompt_versions ADD COLUMN length TEXT NOT NULL DEFAULT '';
    ALTER TABLE prompt_versions ADD COLUMN requires TEXT NOT NULL DEFAULT '[]';
+   -- Text saved before includes existed keeps any "{{>" as written: it is never filled in.
+   ALTER TABLE prompts ADD COLUMN literal INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE prompt_versions ADD COLUMN literal INTEGER NOT NULL DEFAULT 0;
+   UPDATE prompts SET literal = 1 WHERE instr(body, '{{>') > 0;
+   UPDATE prompt_versions SET literal = 1 WHERE instr(body, '{{>') > 0;
    ALTER TABLE prompt_uses ADD COLUMN hash TEXT;
    ALTER TABLE prompt_uses ADD COLUMN rating INTEGER;
    ALTER TABLE prompt_uses ADD COLUMN note TEXT;
@@ -368,7 +373,7 @@ function shape(d, row, { body = true } = {}) {
   const out = {
     name: row.name, title: row.title, description: row.description, tags, tool: row.tool || null,
     version: row.version, token: tokenOf(row), vars: varsOf(d, row.name, row.body, res),
-    length: row.length || "", requires: JSON.parse(row.requires || "[]"), includes: includesIn(row.body),
+    length: row.length || "", requires: JSON.parse(row.requires || "[]"), includes: includesIn(row.body, row.literal),
     created: row.created_at, updated: row.updated_at, archived: row.archived_at || null,
     uses: row.use_count, last_used: row.last_used_at || null,
     release: releaseStatus(d, row, res),
@@ -385,7 +390,7 @@ const releaseRow = (d, id) => d.prepare("SELECT * FROM prompt_releases WHERE pro
 
 // {{> name}} or {{> name@3}}. Names have no "/" (a prompt is exported as <name>.md).
 const INCLUDE_RE = /{{>\s*([a-z0-9][a-z0-9-]{0,79})(?:@(\d+))?\s*}}/g
-export const includesIn = (body) => [...String(body ?? "").matchAll(INCLUDE_RE)].map((m) => ({ name: m[1], version: m[2] ? Number(m[2]) : null }))
+export const includesIn = (body, literal = false) => literal ? [] : [...String(body ?? "").matchAll(INCLUDE_RE)].map((m) => ({ name: m[1], version: m[2] ? Number(m[2]) : null }))
 
 // The body with every include filled in. An unpinned include gives the included prompt's
 // approved release (frozen text), else its draft; a pinned one gives that version.
@@ -395,7 +400,22 @@ function expand(d, body, stack, used) {
   // often it is included, and a budget caps the includes followed in all.
   used.memo ??= new Map()
   used.calls ??= 0
-  const out = String(body).replace(INCLUDE_RE, (m, name, ver) => {
+  const src = String(body)
+  const parts = []
+  let size = 0, last = 0
+  const add = (t) => {
+    if ((size += t.length) > MAX_FILLED) throw new Error(`"${stack[0]}" comes to more than ${MAX_FILLED} characters with its includes filled in`)
+    parts.push(t)
+  }
+  for (const mm of src.matchAll(INCLUDE_RE)) {
+    add(src.slice(last, mm.index))
+    last = mm.index + mm[0].length
+    add(fill(mm[1], mm[2]))
+  }
+  add(src.slice(last))
+  return parts.join("")
+
+  function fill(name, ver) {
     if (++used.calls > MAX_INCLUDES) throw new Error(`"${stack[0]}" follows more than ${MAX_INCLUDES} includes`)
     if (stack.includes(name)) throw new Error(`"${stack[0]}" includes itself: ${[...stack, name].join(" → ")}`)
     if (stack.length >= MAX_DEPTH) throw new Error(`Includes go more than ${MAX_DEPTH} deep at "${name}" (${stack.join(" → ")})`)
@@ -415,7 +435,7 @@ function expand(d, body, stack, used) {
       const v = Number(ver) === row.version ? row : versionRow(d, row.id, Number(ver))
       if (!v) throw new Error(`"${stack.at(-1)}" includes "${name}@${ver}", but "${name}" has no version ${ver} (it is at version ${row.version})`)
       const sub = Object.assign([], { memo: used.memo, calls: used.calls })
-      text = expand(d, v.body, [...stack, name], sub)
+      text = v.literal ? String(v.body) : expand(d, v.body, [...stack, name], sub)
       used.calls = sub.calls
       mine.push(...sub, { name, version: Number(ver), pinned: true, approved: false })
     } else {
@@ -425,7 +445,7 @@ function expand(d, body, stack, used) {
         mine.push(...JSON.parse(rel.includes), { name, version: rel.version, pinned: false, approved: true, hash: rel.hash })
       } else {
         const sub = Object.assign([], { memo: used.memo, calls: used.calls })
-        text = expand(d, row.body, [...stack, name], sub)
+        text = row.literal ? String(row.body) : expand(d, row.body, [...stack, name], sub)
         used.calls = sub.calls
         mine.push(...sub, { name, version: row.version, pinned: false, approved: false })
       }
@@ -433,9 +453,7 @@ function expand(d, body, stack, used) {
     used.memo.set(key, { text, used: mine, names: [...new Set(mine.map((u) => u.name))] })
     for (const u of mine) used.push(u)
     return text
-  })
-  if (out.length > MAX_FILLED) throw new Error(`"${stack[0]}" comes to more than ${MAX_FILLED} characters with its includes filled in`)
-  return out
+  }
 }
 
 export const hashOf = ({ text, length, requires }) => createHash("sha256").update(JSON.stringify({ text, length: length || "", requires: requires || [] })).digest("hex")
@@ -444,7 +462,7 @@ export const shortHash = (h) => (h ? String(h).slice(0, 12) : null)
 // What a version of a prompt resolves to: its text with includes filled in, and its hash.
 function resolveVersion(d, name, v) {
   const used = []
-  const text = expand(d, v.body, [name], used)
+  const text = v.literal ? String(v.body) : expand(d, v.body, [name], used)
   const requires = JSON.parse(v.requires || "[]")
   return { text, length: v.length || "", requires, includes: used, hash: hashOf({ text, length: v.length, requires }) }
 }
@@ -473,7 +491,7 @@ function checkLoops(d, name, body) {
       const row = rowOf(d, i.name)
       if (!row) continue
       const v = i.version && i.version !== row.version ? versionRow(d, row.id, i.version) : row
-      if (v) walk(v.body, [...stack, i.name])
+      if (v) walk(v.literal ? "" : v.body, [...stack, i.name])
       done.add(key)
     }
   }
@@ -502,12 +520,37 @@ function releaseStatus(d, row, res = tryResolve(d, row)) {
   }
 }
 
+// Current prompts that would break without name: any path of includes to it, through archived prompts
+// and pinned versions too. A prompt reached through its own release is frozen there and stops the path.
+function needs(d, name) {
+  const out = []
+  for (const top of d.prepare("SELECT * FROM prompts WHERE archived_at IS NULL AND name != ?").all(name)) {
+    const seen = new Set()
+    const walk = (row, body, literal) => {
+      for (const i of includesIn(body, literal)) {
+        if (i.name === name) return true
+        const key = `${i.name}@${i.version || ""}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const r = rowOf(d, i.name)
+        if (!r) continue
+        if (!i.version && releaseRow(d, r.id)) continue
+        const v = i.version && i.version !== r.version ? versionRow(d, r.id, i.version) : r
+        if (v && walk(r, v.body, v.literal)) return true
+      }
+      return false
+    }
+    if (walk(top, top.body, top.literal)) out.push(top.name)
+  }
+  return out
+}
+
 const releaseOut = (r) => ({ version: r.version, hash: shortHash(r.hash), at: r.approved_at, by: r.approved_by || null, note: r.note || "", includes: JSON.parse(r.includes) })
 
 // Prompts whose current text includes name (used when renaming, archiving or purging it).
 function dependentsOf(d, name) {
-  return d.prepare("SELECT name, archived_at, body FROM prompts").all()
-    .filter((r) => includesIn(r.body).some((i) => i.name === name) && r.name !== name)
+  return d.prepare("SELECT name, archived_at, body, literal FROM prompts").all()
+    .filter((r) => includesIn(r.body, r.literal).some((i) => i.name === name) && r.name !== name)
     .map((r) => ({ name: r.name, archived: !!r.archived_at }))
 }
 
@@ -540,7 +583,7 @@ export async function getPrompt(ref, { version } = {}) {
       Object.assign(out, {
         token: tokenOf(row, v.version), title: v.title, description: v.description, body: v.body, tool: v.tool || null,
         tags: JSON.parse(v.tags), version: v.version, vars: varsOf(d, row.name, v.body), updated: v.created_at, latest: row.version,
-        length: v.length || "", requires: JSON.parse(v.requires || "[]"), includes: includesIn(v.body),
+        length: v.length || "", requires: JSON.parse(v.requires || "[]"), includes: includesIn(v.body, v.literal),
       })
     }
     return out
@@ -672,11 +715,12 @@ export async function savePrompt({ name, title, description, body, tags, tool, l
     }
     const same = next.title === row.title && next.description === row.description && next.body === row.body && (next.tool || null) === (row.tool || null) && JSON.stringify(next.tags) === JSON.stringify(curTags)
       && next.length === (row.length || "") && next.requires === (row.requires || "[]")
-    if (next.body !== row.body) { checkIncludeSyntax(next.body); checkLoops(d, name, next.body); resolveVersion(d, name, { body: next.body }) }
+    if (next.body !== row.body || (!same && row.literal)) { checkIncludeSyntax(next.body); checkLoops(d, name, next.body); resolveVersion(d, name, { body: next.body }) }
     if (same && !row.archived_at) return { name, version: row.version, created: false, changed: false }
     const version = same ? row.version : row.version + 1
-    d.prepare("UPDATE prompts SET title = ?, description = ?, body = ?, tool = ?, version = ?, updated_at = ?, archived_at = NULL, length = ?, requires = ? WHERE id = ?")
-      .run(next.title, next.description, next.body, next.tool || null, version, at, next.length, next.requires, row.id)
+    // A new version is read with includes; an unchanged one keeps how it was saved.
+    d.prepare("UPDATE prompts SET title = ?, description = ?, body = ?, tool = ?, version = ?, updated_at = ?, archived_at = NULL, length = ?, requires = ?, literal = ? WHERE id = ?")
+      .run(next.title, next.description, next.body, next.tool || null, version, at, next.length, next.requires, same ? row.literal : 0, row.id)
     if (!same) {
       d.prepare("DELETE FROM prompt_tags WHERE prompt_id = ?").run(row.id)
       for (const tag of next.tags) d.prepare("INSERT INTO prompt_tags (prompt_id, tag) VALUES (?, ?)").run(row.id, tag)
@@ -721,8 +765,8 @@ export async function purgePrompt(name) {
     const row = rowOf(d, name)
     if (!row) throw noPrompt(d, name)
     if (!row.archived_at) throw new Error(`"${name}" isn't archived. Archive it first (ws library rm ${name}); purge deletes an archived prompt and all its versions for good.`)
-    const deps = dependentsOf(d, name).filter((p) => !p.archived)
-    if (deps.length) throw new Error(`"${name}" is included by ${deps.map((p) => p.name).join(", ")}. Take the include out of those first.`)
+    const deps = needs(d, name)
+    if (deps.length) throw new Error(`"${name}" is still filled in by ${deps.join(", ")} (directly or through other prompts). Take the include out of those first.`)
     d.prepare("DELETE FROM prompts WHERE id = ?").run(row.id)
     return { name, purged: true }
   })
@@ -754,8 +798,11 @@ export async function resolvePrompt(ref, { version, draft = false } = {}) {
       const res = resolveVersion(d, row.name, v)
       out = { ...res, version: v.version, state: version === undefined && !draft && !rel ? "unapproved" : "draft" }
     }
+    // Title, tool, tags and description of the version served, not the draft's.
+    const vrow = out.version === row.version ? null : versionRow(d, row.id, out.version)
+    const meta = vrow ? { title: vrow.title, description: vrow.description, tool: vrow.tool || null, tags: JSON.parse(vrow.tags) } : {}
     return {
-      prompt: { ...p, version: out.version, latest: row.version, length: out.length, requires: out.requires, vars: store.variablesIn(out.text) },
+      prompt: { ...p, ...meta, version: out.version, latest: row.version, length: out.length, requires: out.requires, vars: store.variablesIn(out.text) },
       text: out.text, hash: out.hash, state: out.state, includes: out.includes,
       release: rel ? { version: rel.version, hash: shortHash(rel.hash), at: rel.approved_at, by: rel.approved_by || null } : null,
     }

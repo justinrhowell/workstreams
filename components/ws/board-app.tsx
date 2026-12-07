@@ -11,6 +11,7 @@ import { WorkstreamSheet } from "./workstream-sheet"
 import { InboxList } from "./inbox-list"
 import { ReviewList } from "./review-list"
 import { WaitingList } from "./waiting-list"
+import { LibraryList } from "./library-list"
 import { LoadError, errorText } from "./load-error"
 
 const COLUMNS: { status: string; label: string; hint: string }[] = [
@@ -151,6 +152,7 @@ export function BoardApp() {
             <TabsTrigger value="inbox" className={TAB}>Inbox{count(board.counts.inbox)}</TabsTrigger>
             <TabsTrigger value="review" className={TAB}>Review{count(board.counts.review)}</TabsTrigger>
             <TabsTrigger value="waiting" className={TAB}>Waiting on{count(board.counts.waitingOnMe, " on you")}</TabsTrigger>
+            <TabsTrigger value="library" className={TAB}>Library</TabsTrigger>
           </TabsList>
           <p className="ml-auto truncate text-xs text-muted-foreground" title="The data folder this board reads">
             {board.root}
@@ -285,6 +287,10 @@ export function BoardApp() {
 
         <TabsContent value="waiting" className="mx-auto mt-0 max-w-4xl">
           <WaitingList version={loadedAt} onOpen={open} />
+        </TabsContent>
+
+        <TabsContent value="library" className="mx-auto mt-0 max-w-5xl">
+          <LibraryList />
         </TabsContent>
       </div>
 

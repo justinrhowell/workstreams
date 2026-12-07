@@ -1,8 +1,8 @@
 "use client"
 
-import type { Board, Detail, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
+import type { Board, Detail, Library, LibraryPrompt, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
 
-export type { Board, Detail, SearchHit, SearchResult, Waiting }
+export type { Board, Detail, Library, LibraryPrompt, SearchHit, SearchResult, Waiting }
 export type Workstream = Board["workstreams"][number]
 export type InboxRow = { session: string; tool: string; title: string; cwd: string; day: string; turns: number | null; files: number; suggestions: string[] }
 export type Proposal = Detail["proposals"][number]
@@ -32,6 +32,9 @@ export const api = {
   trash: () => call<TrashRow[]>("/api/trash"),
   trashAct: (body: Record<string, unknown>) => call("/api/trash", body),
   reviewAct: (body: Record<string, unknown>) => call("/api/review", body),
+  library: (q: string, tag: string) => call<Library>(`/api/library?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`),
+  libraryPrompt: (name: string) => call<LibraryPrompt>(`/api/library?name=${encodeURIComponent(name)}`),
+  libraryAct: <T = unknown>(body: Record<string, unknown>) => call<T>("/api/library", body),
 }
 
 export function ago(ms: number) {

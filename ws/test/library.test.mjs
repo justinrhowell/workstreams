@@ -1,0 +1,261 @@
+// The prompt library: saved prompts in $WS_ROOT/library/prompts.db (lib/library.mjs), the
+// `ws library` command, the ws_library_* MCP tools, and sync keeping the database off the wire.
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { promises as fs, existsSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import path from "node:path"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { mkTmp } from "./tmp.mjs"
+
+const tmp = await mkTmp("ws-library-")
+process.env.WS_ROOT = path.join(tmp, "root")
+await fs.mkdir(process.env.WS_ROOT, { recursive: true })
+const store = await import("../lib/store.mjs")
+const L = await import("../lib/library.mjs")
+const sync = await import("../lib/sync.mjs")
+
+const BIN = fileURLToPath(new URL("../bin/ws.mjs", import.meta.url))
+const SAFE = { PATH: "/usr/bin:/bin", EDITOR: "false", VISUAL: "", WS_ID: "" }
+const ws = (args, opts = {}) => spawnSync(process.execPath, [BIN, ...args], { encoding: "utf-8", input: "", ...opts, env: { ...process.env, ...SAFE, ...(opts.env || {}) } })
+
+test("nothing opens the database until the library is used", async () => {
+  assert.equal(existsSync(L.DB_FILE), false)
+  const r = ws(["ls"])
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(existsSync(L.DB_FILE), false)
+})
+
+test("save, version, read back, render", async () => {
+  const a = await L.savePrompt({ name: "code-review", title: "Code review", body: "Review {{file}} for bugs.\r\n", tags: "Code, review,code" })
+  assert.deepEqual(a, { name: "code-review", version: 1, created: true, changed: true })
+  const p1 = await L.getPrompt("code-review")
+  assert.equal(p1.body, "Review {{file}} for bugs.")
+  assert.deepEqual(p1.tags, ["code", "review"])
+  assert.deepEqual(p1.vars, ["file"])
+
+  // Same text again: no new version.
+  assert.equal((await L.savePrompt({ name: "code-review", body: "Review {{file}} for bugs." })).changed, false)
+  const b = await L.savePrompt({ name: "code-review", body: "Review {{file}} for {{focus}}." }, { expectVersion: 1 })
+  assert.equal(b.version, 2)
+  // Fields left out keep their values.
+  const p2 = await L.getPrompt("code-review")
+  assert.equal(p2.title, "Code review")
+  assert.deepEqual(p2.tags, ["code", "review"])
+  // Old versions stay readable, by option or by name@N.
+  assert.equal((await L.getPrompt("code-review@1")).body, "Review {{file}} for bugs.")
+  assert.equal((await L.getPrompt("code-review", { version: 1 })).latest, 2)
+  await assert.rejects(L.getPrompt("code-review@9"), /has no version 9/)
+
+  // A save based on a version that is no longer current is refused.
+  await assert.rejects(L.savePrompt({ name: "code-review", body: "x" }, { expectVersion: 1 }), /changed since you read it/)
+  await assert.rejects(L.savePrompt({ name: "code-review", body: "x" }, { create: true }), /already exists/)
+  await assert.rejects(L.savePrompt({ name: "nope", body: "x" }, { create: false }), /No prompt "nope"/)
+
+  const { text } = await L.renderPrompt("code-review", { file: "a.js", focus: "races" })
+  assert.equal(text, "Review a.js for races.")
+  await assert.rejects(L.renderPrompt("code-review", { file: "a.js" }), /needs focus=/)
+  await assert.rejects(L.renderPrompt("code-review", { file: "a", focus: "b", fcus: "c" }), /has no {{fcus}}/)
+})
+
+test("names, tags, fields are checked", async () => {
+  await assert.rejects(L.savePrompt({ name: "Bad Name", body: "x" }), /not a prompt name/)
+  await assert.rejects(L.savePrompt({ name: "../etc", body: "x" }), /not a prompt name/)
+  await assert.rejects(L.savePrompt({ name: "ok", body: "x", tags: "has space" }), /not a tag/)
+  await assert.rejects(L.savePrompt({ name: "ok", body: "   \n" }), /can't be empty/)
+  await assert.rejects(L.savePrompt({ name: "ok", body: "x", tool: "vim" }), /tool must be one of/)
+  await assert.rejects(L.getPrompt("ok"), /No prompt "ok"/)
+  assert.equal(L.slugify("Code Review: TS édition!"), "code-review-ts-edition")
+})
+
+test("find, tags, history, uses", async () => {
+  await L.savePrompt({ name: "summarize", title: "Three-bullet summary", body: "Summarize {{topic}} in three bullets.", tags: ["writing"] })
+  await L.savePrompt({ name: "bug-hunt", title: "Find bugs", body: "Look for race conditions in the code.", tags: ["code"] })
+  // Every word must match; title hits rank first.
+  const hits = await L.findPrompts("bugs")
+  assert.deepEqual(hits.map((h) => h.name), ["bug-hunt", "code-review"].filter((n) => hits.some((h) => h.name === n)))
+  assert.equal(hits[0].name, "bug-hunt")
+  assert.deepEqual((await L.findPrompts("three bullets")).map((h) => h.name), ["summarize"])
+  assert.deepEqual((await L.findPrompts('"race conditions"')).map((h) => h.name), ["bug-hunt"])
+  assert.deepEqual((await L.findPrompts("bullets", { tag: "code" })).map((h) => h.name), [])
+  assert.deepEqual(await L.listTags(), [{ tag: "code", count: 2 }, { tag: "review", count: 1 }, { tag: "writing", count: 1 }])
+
+  await L.recordUse("summarize", { via: "cli", workstream: "demo" })
+  await L.recordUse("summarize", { via: "mcp" })
+  const h = await L.promptHistory("summarize")
+  assert.equal(h.uses, 2)
+  assert.equal(h.recent_uses.length, 2)
+  assert.ok(h.recent_uses.some((u) => u.workstream === "demo"))
+  await assert.rejects(L.recordUse("summarize", { via: "carrier-pigeon" }), /via must be/)
+
+  const ch = await L.promptHistory("code-review")
+  assert.deepEqual(ch.versions.map((v) => v.version), [2, 1])
+  assert.deepEqual(ch.versions[0].changed, ["body"])
+})
+
+test("archive hides, restore returns, purge needs archived", async () => {
+  await L.archivePrompt("bug-hunt")
+  assert.ok(!(await L.listPrompts()).some((p) => p.name === "bug-hunt"))
+  assert.ok((await L.listPrompts({ archived: true })).some((p) => p.name === "bug-hunt"))
+  assert.equal((await L.findPrompts("race")).length, 0)
+  await L.archivePrompt("bug-hunt", false)
+  assert.ok((await L.listPrompts()).some((p) => p.name === "bug-hunt"))
+  await assert.rejects(L.purgePrompt("bug-hunt"), /isn't archived/)
+  await L.archivePrompt("bug-hunt")
+  await L.purgePrompt("bug-hunt")
+  await assert.rejects(L.getPrompt("bug-hunt"), /No prompt/)
+  await L.renamePrompt("summarize", "summary")
+  assert.equal((await L.promptHistory("summary")).uses, 2)
+  await assert.rejects(L.renamePrompt("summary", "code-review"), /already exists/)
+})
+
+test("markdown export and import round-trip", async () => {
+  const out = path.join(tmp, "export")
+  const e = await L.exportLibrary(out)
+  assert.deepEqual(e.written.sort(), ["code-review", "summary"])
+  const md = await fs.readFile(path.join(out, "code-review.md"), "utf-8")
+  assert.match(md, /^---\nname: code-review\ntitle: Code review\n/)
+  // An edited file elsewhere is not replaced without force.
+  await fs.writeFile(path.join(out, "summary.md"), "hand edit\n")
+  assert.deepEqual((await L.exportLibrary(out)).skipped, ["summary"])
+  assert.deepEqual((await L.exportLibrary(out, { force: true })).written, ["summary"])
+
+  // Into a fresh library, as on another machine.
+  L.closeLibrary()
+  const db = L.DB_FILE
+  await fs.rename(db, `${db}.away`)
+  for (const s of ["-wal", "-shm"]) await fs.rm(`${db}${s}`, { force: true })
+  await fs.writeFile(path.join(out, "Plain Note.md"), "No front matter, just text.\n")
+  await fs.writeFile(path.join(out, "evil.md"), "---js\nrequire('child_process')\n---\nx\n")
+  const r = await L.importLibrary(out)
+  assert.deepEqual(r.added.sort(), ["code-review", "plain-note", "summary"])
+  assert.equal(r.errors.length, 1)
+  assert.match(r.errors[0].error, /bare "---"/)
+  assert.equal((await L.getPrompt("plain-note")).title, "plain-note")
+  assert.equal((await L.getPrompt("code-review")).body, "Review {{file}} for {{focus}}.")
+  // Again: unchanged.
+  assert.equal((await L.importLibrary(out)).same.length, 3)
+  L.closeLibrary()
+  await fs.rm(db, { force: true })
+  for (const s of ["-wal", "-shm"]) await fs.rm(`${db}${s}`, { force: true })
+  await fs.rename(`${db}.away`, db)
+})
+
+test("a database from a newer ws, or one that isn't a database, is refused and kept", async () => {
+  L.closeLibrary()
+  const { DatabaseSync } = await import("node:sqlite")
+  const d = new DatabaseSync(L.DB_FILE)
+  d.exec("PRAGMA user_version = 99")
+  d.close()
+  await assert.rejects(L.listPrompts(), /made by a newer ws/)
+  const d2 = new DatabaseSync(L.DB_FILE)
+  d2.exec(`PRAGMA user_version = ${L.SCHEMA}`)
+  d2.close()
+  assert.ok((await L.listPrompts()).length > 0)
+  L.closeLibrary()
+
+  const junk = path.join(tmp, "junk-root")
+  await fs.mkdir(path.join(junk, "library"), { recursive: true })
+  await fs.writeFile(path.join(junk, "library", "prompts.db"), "not a database at all, just text that is long enough to be read")
+  const r = ws(["library"], { env: { WS_ROOT: junk } })
+  assert.notEqual(r.status, 0)
+  assert.match(r.stderr, /can't be opened|not a database/)
+  assert.equal(await fs.readFile(path.join(junk, "library", "prompts.db"), "utf-8"), "not a database at all, just text that is long enough to be read")
+})
+
+test("the CLI", async () => {
+  const add = ws(["library", "add", "greet", "--title", "Greeting", "--tag", "misc"], { input: "Say hi to {{who}}.\n" })
+  assert.equal(add.status, 0, add.stderr)
+  assert.match(add.stdout, /Saved greet \(version 1\); it needs who/)
+  assert.doesNotMatch(add.stderr, /ExperimentalWarning/)
+
+  const ls = ws(["lib"])
+  assert.equal(ls.status, 0, ls.stderr)
+  assert.match(ls.stdout, /greet\s+Greeting/)
+  assert.equal(JSON.parse(ws(["lib", "ls", "--json", "--tag", "misc"]).stdout).length, 1)
+
+  const use = ws(["lib", "use", "greet", "who=Dana", "--no-copy"], { env: { WS_ID: "demo" } })
+  assert.equal(use.status, 0, use.stderr)
+  assert.equal(use.stdout, "Say hi to Dana.\n")
+  assert.equal((await L.promptHistory("greet")).recent_uses[0].workstream, "demo")
+  assert.match(ws(["lib", "use", "greet", "--no-copy"]).stderr, /needs who=/)
+  assert.match(ws(["lib", "use", "greet", "oops"]).stderr, /takes var=value/)
+
+  // Metadata alone: no editor, same text, new version.
+  const ed = ws(["lib", "edit", "greet", "--tag", "misc,people"])
+  assert.equal(ed.status, 0, ed.stderr)
+  assert.match(ed.stdout, /version 2/)
+  // Text by --text; the editor isn't opened (EDITOR=false would fail it).
+  assert.match(ws(["lib", "edit", "greet", "--text", "Hello {{who}}!"]).stdout, /version 3/)
+  // No text and no fields: the editor runs, and a failed editor saves nothing.
+  const ed2 = ws(["lib", "edit", "greet"])
+  assert.notEqual(ed2.status, 0)
+  assert.match(ed2.stderr, /not saving/)
+  assert.equal((await L.getPrompt("greet")).version, 3)
+
+  assert.match(ws(["lib", "show", "greet@1"]).stdout, /Say hi to \{\{who\}\}\./)
+  assert.match(ws(["lib", "history", "greet"]).stdout, /v3 .*body/)
+  assert.match(ws(["lib", "find", "hello"]).stdout, /greet/)
+  assert.match(ws(["lib", "tags"]).stdout, /people/)
+  // Options a subcommand doesn't take are refused, not ignored.
+  assert.match(ws(["lib", "use", "greet", "who=x", "--tag", "a"]).stderr, /doesn't take --tag/)
+  assert.match(ws(["lib", "frobnicate"]).stderr, /unknown subcommand/)
+  assert.match(ws(["lib", "purge", "greet"]).stderr, /add --yes/)
+  assert.match(ws(["lib", "rm", "greet"]).stdout, /Archived greet/)
+  assert.match(ws(["lib", "purge", "greet", "--yes"]).stdout, /Deleted greet/)
+  // An unchanged ws prompt still means the resume prompt.
+  assert.match(ws(["prompt", "nope"]).stderr, /nope/)
+})
+
+test("the MCP tools", async () => {
+  const client = new Client({ name: "test", version: "0" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../mcp/server.mjs", import.meta.url))], env: { ...process.env, WS_ROOT: process.env.WS_ROOT }, stderr: "pipe" }))
+  const call = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args })
+    return { text: r.content[0].text, error: !!r.isError }
+  }
+  try {
+    assert.match((await call("ws_library_save", { name: "mcp-one", title: "From an agent", body: "Check {{url}}.", tags: ["web"] })).text, /Saved mcp-one \(version 1\)/)
+    const refused = await call("ws_library_save", { name: "mcp-one", body: "Changed." })
+    assert.equal(refused.error, true)
+    assert.match(refused.text, /expect_version: 1/)
+    assert.match((await call("ws_library_save", { name: "mcp-one", body: "Check {{url}} twice.", expect_version: 1 })).text, /version 2/)
+    assert.match((await call("ws_library_save", { name: "mcp-one", body: "x", expect_version: 1 })).text, /changed since you read it/)
+    assert.match((await call("ws_library_find", { query: "twice" })).text, /mcp-one \(v2\) From an agent \[web\] needs: url/)
+    assert.match((await call("ws_library_find", {})).text, /code-review/)
+    assert.match((await call("ws_library_get", { name: "mcp-one", vars: { url: "example.test" } })).text, /Check example\.test twice\./)
+    assert.match((await call("ws_library_get", { name: "mcp-one", vars: { nope: "1" } })).text, /has no {{nope}}/)
+    assert.match((await call("ws_library_get", { name: "mcp-one", version: 1 })).text, /current version is v2[\s\S]*Check \{\{url\}\}\./)
+    assert.equal((await L.promptHistory("mcp-one")).recent_uses.filter((u) => u.via === "mcp").length, 2)
+  } finally {
+    await client.close()
+  }
+})
+
+test("sync never carries the library", async () => {
+  assert.equal(sync.forbidden("library", "main"), "this machine's prompt library")
+  assert.equal(sync.forbiddenPath("library/prompts.db", "main"), "this machine's prompt library")
+  assert.equal(sync.forbiddenPath("library/prompts.db-wal", "main"), "this machine's prompt library")
+  assert.equal(sync.forbiddenPath("Library/prompts.db", "main"), "this machine's prompt library")
+  // A workstream may still be called "library".
+  assert.equal(sync.forbiddenPath("ws/library/open.md", "main"), null)
+
+  // A real repo: the database is never committed, and the synced .gitignore gains no line an
+  // older ws would refuse.
+  const root = path.join(tmp, "sync-root")
+  await fs.mkdir(path.join(root, "library"), { recursive: true })
+  await fs.writeFile(path.join(root, "library", "prompts.db"), "db")
+  const git = (...a) => spawnSync("git", ["-C", root, ...a], { encoding: "utf-8" })
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    const sync = await import(${JSON.stringify(new URL("../lib/sync.mjs", import.meta.url).href)})
+    const repo = sync.repos().find((r) => r.kind === "main")
+    await sync.ensureRepo(repo)
+  `], { encoding: "utf-8", env: { ...process.env, WS_ROOT: root } })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf-8"), /^library\/$/m)
+  assert.doesNotMatch(await fs.readFile(path.join(root, ".gitignore"), "utf-8"), /library/)
+  git("add", "-A")
+  assert.doesNotMatch(git("ls-files").stdout, /library/)
+})

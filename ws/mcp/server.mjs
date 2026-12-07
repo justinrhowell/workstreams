@@ -481,4 +481,85 @@ server.registerTool(
   }),
 )
 
+// ------------------------------------------------------------------ prompt library
+// lib/library.mjs loads node:sqlite; it is imported on the first library call, so the
+// server starts (and every other tool works) on a Node without it.
+const library = () => import("../lib/library.mjs")
+const promptName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, "prompt names are lowercase letters, digits and dashes").describe("Prompt name, e.g. code-review (see ws_library_find)")
+const fmtPrompt = (p) => `${p.name} (v${p.version}) ${p.title}${p.tags.length ? ` [${p.tags.join(", ")}]` : ""}${p.vars.length ? ` needs: ${p.vars.join(", ")}` : ""}${p.description ? `\n  ${p.description}` : ""}`
+
+server.registerTool(
+  "ws_library_find",
+  {
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    title: "Find saved prompts",
+    description: "Search or list the user's prompt library (saved, reusable prompts with {{vars}}). Call this when the user asks for one of their saved prompts, or to check whether a prompt for the task already exists. With no query it lists every prompt.",
+    inputSchema: {
+      query: z.string().max(500).optional().describe("Words that must all appear in the name, title, description, tags or text; \"quoted phrase\" keeps words together"),
+      tag: z.string().max(40).optional().describe("Only prompts with this tag"),
+    },
+  },
+  safe(async ({ query, tag }) => {
+    const L = await library()
+    const list = query?.trim() ? await L.findPrompts(query, { tag }) : await L.listPrompts({ tag })
+    if (!list.length) return text(query?.trim() ? `No saved prompts match "${query}"${tag ? ` with tag ${tag}` : ""}.` : tag ? `No saved prompts tagged ${tag}.` : "The prompt library is empty.")
+    return text(list.map(fmtPrompt).join("\n"))
+  }),
+)
+
+server.registerTool(
+  "ws_library_get",
+  {
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    title: "Get a saved prompt",
+    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). Counts as a use of the prompt. Returns the version, which ws_library_save needs to change it.",
+    inputSchema: {
+      name: promptName,
+      version: z.number().int().positive().optional().describe("An earlier version (default: the current one)"),
+      vars: z.record(z.string(), z.string()).optional().describe("Values for the prompt's {{vars}}, e.g. {\"file\": \"src/app.ts\"}"),
+    },
+  },
+  safe(async ({ name, version, vars }) => {
+    const L = await library()
+    if (vars && Object.keys(vars).length) {
+      const values = Object.assign(Object.create(null), vars)
+      const { prompt, text: t } = await L.renderPrompt(name, values, { version })
+      await L.recordUse(prompt.name, { via: "mcp", workstream: process.env.WS_ID || null, version: prompt.version })
+      return text(`${fmtPrompt(prompt)}\n\n${t}`)
+    }
+    const p = await L.getPrompt(name, { version })
+    await L.recordUse(p.name, { via: "mcp", workstream: process.env.WS_ID || null, version: p.version })
+    return text(`${fmtPrompt(p)}${p.latest ? `\n  (the current version is v${p.latest})` : ""}${p.archived ? "\n  (archived)" : ""}\n\n${p.body}`)
+  }),
+)
+
+server.registerTool(
+  "ws_library_save",
+  {
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    title: "Save a prompt to the library",
+    description: "Save a new prompt to the user's library, or a new version of one. Only when the user asks to save or change a prompt. Changing an existing prompt needs expect_version: the version ws_library_get returned, so a version saved since is never overwritten unseen. Earlier versions are always kept. Mark values to fill in with {{name}}.",
+    inputSchema: {
+      name: promptName,
+      title: z.string().max(200).optional().describe("Short title (new prompts: defaults to the name)"),
+      body: z.string().max(200000).optional().describe("The prompt text (required for a new prompt)"),
+      description: z.string().max(500).optional().describe("One line: when to use it"),
+      tags: z.array(z.string().max(40)).max(20).optional().describe("Tags; replaces the current tags"),
+      tool: z.enum(["claude", "codex", "gemini"]).optional().describe("The agent it's written for, if any"),
+      expect_version: z.number().int().positive().optional().describe("Required to change an existing prompt: the version you read"),
+    },
+  },
+  safe(async ({ name, title: ttl, body, description, tags, tool, expect_version }) => {
+    const L = await library()
+    let exists = true
+    try { await L.getPrompt(name) } catch { exists = false }
+    if (exists && expect_version === undefined) {
+      const cur = await L.getPrompt(name)
+      throw new Error(`"${name}" exists (version ${cur.version}). Read it with ws_library_get, then call again with expect_version: ${cur.version} to save a new version.`)
+    }
+    const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool }, { create: !exists, expectVersion: exists ? expect_version : undefined })
+    return text(r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.` : `No change; ${name} stays at version ${r.version}.`)
+  }),
+)
+
 await server.connect(new StdioServerTransport())

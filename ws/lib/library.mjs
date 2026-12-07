@@ -98,11 +98,33 @@ async function loadSqlite() {
 }
 
 let db = null
-// The database, opened once per process. A file that exists but can't be opened, or was made
-// by a newer ws, is refused with its path: it is never replaced by an empty one.
-export async function openLibrary() {
-  if (db) return db
+let opening = null
+// The database, opened once per process (two first calls share one open). A file that exists
+// but can't be opened, or was made by a newer ws, is refused with its path and not changed: it
+// is never replaced by an empty one.
+export function openLibrary() {
+  if (db) return Promise.resolve(db)
+  opening ??= open().finally(() => { opening = null })
+  return opening
+}
+
+// When the data folder is a sync clone, keep library/ out of it before the database exists,
+// whatever ws sync has or hasn't run here yet (a machine on an older ws would commit it).
+async function keepOutOfSync() {
+  const info = path.join(store.ROOT, ".git", "info")
+  if (!existsSync(path.join(store.ROOT, ".git"))) return
+  try {
+    await fs.mkdir(info, { recursive: true })
+    const file = path.join(info, "exclude")
+    const cur = (await store.readText(file)) || ""
+    if (cur.split("\n").some((l) => l.trim() === "/library/")) return
+    await fs.appendFile(file, `${cur && !cur.endsWith("\n") ? "\n" : ""}# ws: this machine's own, never synced\n/library/\n`)
+  } catch {}
+}
+
+async function open() {
   const { DatabaseSync } = await loadSqlite()
+  await keepOutOfSync()
   const fresh = !existsSync(DB_FILE)
   if (fresh) await fs.mkdir(DIR, { recursive: true, mode: 0o700 })
   let d
@@ -110,6 +132,8 @@ export async function openLibrary() {
     d = new DatabaseSync(DB_FILE)
     d.exec("PRAGMA busy_timeout = 5000")
     d.exec("PRAGMA foreign_keys = ON")
+    const v = d.prepare("PRAGMA user_version").get().user_version
+    if (v > SCHEMA) throw Object.assign(new Error(`The prompt library ${store.tildify(DB_FILE)} was made by a newer ws (schema ${v}; this ws knows ${SCHEMA}). Update ws on this machine.`), { newer: true })
     // Switching to WAL takes a lock the busy timeout doesn't wait for, so a process that loses
     // the race on a new file tries again for a moment. Once it is WAL, it stays WAL.
     for (let i = 0; d.prepare("PRAGMA journal_mode").get().journal_mode !== "wal"; i++) {
@@ -120,6 +144,7 @@ export async function openLibrary() {
     }
   } catch (e) {
     try { d?.close() } catch {}
+    if (e.newer) throw e
     throw new Error(`The prompt library ${store.tildify(DB_FILE)} can't be opened: ${e.message}`)
   }
   if (fresh) await fs.chmod(DB_FILE, 0o600).catch(() => {})
@@ -131,6 +156,13 @@ export async function openLibrary() {
   }
   db = d
   return db
+}
+
+// The current version of a prompt, or null when there is none (any other failure throws).
+export async function promptVersion(name) {
+  const d = await openLibrary()
+  checkName(name)
+  return rowOf(d, name)?.version ?? null
 }
 
 // The version is read inside the write transaction: two processes opening a new database at
@@ -405,11 +437,13 @@ export async function archivePrompt(name, archived = true) {
 export async function purgePrompt(name) {
   const d = await openLibrary()
   checkName(name)
-  const row = rowOf(d, name)
-  if (!row) throw noPrompt(d, name)
-  if (!row.archived_at) throw new Error(`"${name}" isn't archived. Archive it first (ws library rm ${name}); purge deletes an archived prompt and all its versions for good.`)
-  d.prepare("DELETE FROM prompts WHERE id = ?").run(row.id)
-  return { name, purged: true }
+  return tx(d, () => {
+    const row = rowOf(d, name)
+    if (!row) throw noPrompt(d, name)
+    if (!row.archived_at) throw new Error(`"${name}" isn't archived. Archive it first (ws library rm ${name}); purge deletes an archived prompt and all its versions for good.`)
+    d.prepare("DELETE FROM prompts WHERE id = ?").run(row.id)
+    return { name, purged: true }
+  })
 }
 
 // The prompt's text with {{vars}} filled. Every {{var}} needs a value and every value given
@@ -439,10 +473,8 @@ export async function recordUse(name, { via = "cli", workstream, tool, version }
 
 // One file per prompt, <name>.md: front matter holds the metadata, the body is the prompt.
 export function toMarkdown(p) {
-  const data = { name: p.name, title: p.title }
-  if (p.description) data.description = p.description
-  if (p.tags?.length) data.tags = p.tags
-  if (p.tool) data.tool = p.tool
+  // Empty fields are written too, so clearing one on this machine clears it where it's imported.
+  const data = { name: p.name, title: p.title, description: p.description || "", tags: p.tags || [], tool: p.tool || null }
   data.version = p.version
   data.updated = p.updated
   return store.stringifyMd(`${p.body}\n`, data)
@@ -485,9 +517,10 @@ export async function importLibrary(target) {
       const r = await savePrompt({
         name,
         title: typeof data.title === "string" ? data.title : undefined,
-        description: typeof data.description === "string" ? data.description : undefined,
-        tags: Array.isArray(data.tags) || typeof data.tags === "string" ? data.tags : undefined,
-        tool: typeof data.tool === "string" ? data.tool : undefined,
+        // A field the file names replaces the prompt's, also when empty; one it leaves out is kept.
+        description: typeof data.description === "string" ? data.description : data.description === null ? "" : undefined,
+        tags: Array.isArray(data.tags) || typeof data.tags === "string" ? data.tags : data.tags === null ? [] : undefined,
+        tool: typeof data.tool === "string" ? data.tool : Object.hasOwn(data, "tool") && data.tool === null ? null : undefined,
         body: content,
       })
       ;(r.created ? added : r.changed || r.restored ? updated : same).push(name)

@@ -37,7 +37,8 @@ const LOCAL_FILES = [".sync-renames.log", ".sync-state.json", "sync-problems.log
 // The prompt library (a SQLite database and its journal files) is this machine's own too. It is
 // kept out through the clone's own .git/info/exclude and the checks below, never through the
 // synced .gitignore: a machine on an older ws refuses a .gitignore line it doesn't know.
-export const LOCAL_DIRS = ["library/"]
+// Anchored: "library/" alone would also hide a workstream named library (ws/library/).
+export const LOCAL_DIRS = ["/library/"]
 const IGNORE_MAIN = ["config.json", "config.json.bak*", "queue/", "shares/", "*.lock/", "*.takeover/", "*.tmp", "hook-errors.log", "eval/transcripts/", "eval/reports/", ".trash/", ".DS_Store", ...LOCAL_FILES]
 const IGNORE_SHARE = ["config.json", "queue/", "*.lock/", "*.takeover/", "*.tmp", ".DS_Store", ...LOCAL_FILES]
 // Line lists merge as a union: two machines each adding a line is not a conflict.

@@ -32,7 +32,7 @@ export const api = {
   trash: () => call<TrashRow[]>("/api/trash"),
   trashAct: (body: Record<string, unknown>) => call("/api/trash", body),
   reviewAct: (body: Record<string, unknown>) => call("/api/review", body),
-  library: (q: string, tag: string) => call<Library>(`/api/library?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`),
+  library: (q: string, tag: string, archived = false) => call<Library>(`/api/library?q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}${archived ? "&archived=1" : ""}`),
   libraryPrompt: (name: string) => call<LibraryPrompt>(`/api/library?name=${encodeURIComponent(name)}`),
   libraryAct: <T = unknown>(body: Record<string, unknown>) => call<T>("/api/library", body),
 }

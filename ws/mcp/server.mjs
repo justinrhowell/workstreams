@@ -512,23 +512,24 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     title: "Get a saved prompt",
-    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). Counts as a use of the prompt. Returns the version, which ws_library_save needs to change it.",
+    description: "Fetch one prompt from the user's library by name, with its {{vars}} filled when values are given (every var needs a value then). Counts as a use of the prompt unless use is false (pass false when reading it only to change it). Returns the version, which ws_library_save needs to change it.",
     inputSchema: {
       name: promptName,
       version: z.number().int().positive().optional().describe("An earlier version (default: the current one)"),
       vars: z.record(z.string(), z.string()).optional().describe("Values for the prompt's {{vars}}, e.g. {\"file\": \"src/app.ts\"}"),
+      use: z.boolean().optional().describe("Count this as a use (default true); false when reading it to edit"),
     },
   },
-  safe(async ({ name, version, vars }) => {
+  safe(async ({ name, version, vars, use }) => {
     const L = await library()
     if (vars && Object.keys(vars).length) {
       const values = Object.assign(Object.create(null), vars)
       const { prompt, text: t } = await L.renderPrompt(name, values, { version })
-      await L.recordUse(prompt.name, { via: "mcp", workstream: process.env.WS_ID || null, version: prompt.version })
+      if (use !== false) await L.recordUse(prompt.name, { via: "mcp", workstream: process.env.WS_ID || null, version: prompt.version })
       return text(`${fmtPrompt(prompt)}\n\n${t}`)
     }
     const p = await L.getPrompt(name, { version })
-    await L.recordUse(p.name, { via: "mcp", workstream: process.env.WS_ID || null, version: p.version })
+    if (use !== false) await L.recordUse(p.name, { via: "mcp", workstream: process.env.WS_ID || null, version: p.version })
     return text(`${fmtPrompt(p)}${p.latest ? `\n  (the current version is v${p.latest})` : ""}${p.archived ? "\n  (archived)" : ""}\n\n${p.body}`)
   }),
 )
@@ -545,19 +546,19 @@ server.registerTool(
       body: z.string().max(200000).optional().describe("The prompt text (required for a new prompt)"),
       description: z.string().max(500).optional().describe("One line: when to use it"),
       tags: z.array(z.string().max(40)).max(20).optional().describe("Tags; replaces the current tags"),
-      tool: z.enum(["claude", "codex", "gemini"]).optional().describe("The agent it's written for, if any"),
+      tool: z.enum(["claude", "codex", "gemini", "any"]).optional().describe("The agent it's written for; \"any\" clears it"),
       expect_version: z.number().int().positive().optional().describe("Required to change an existing prompt: the version you read"),
     },
   },
   safe(async ({ name, title: ttl, body, description, tags, tool, expect_version }) => {
     const L = await library()
-    let exists = true
-    try { await L.getPrompt(name) } catch { exists = false }
-    if (exists && expect_version === undefined) {
-      const cur = await L.getPrompt(name)
-      throw new Error(`"${name}" exists (version ${cur.version}). Read it with ws_library_get, then call again with expect_version: ${cur.version} to save a new version.`)
+    // Only "there is no such prompt" means create; any other failure to read it stops here.
+    const cur = await L.promptVersion(name)
+    if (cur !== null && expect_version === undefined) {
+      throw new Error(`"${name}" exists (version ${cur}). Read it with ws_library_get (use: false), then call again with expect_version: ${cur} to save a new version.`)
     }
-    const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool }, { create: !exists, expectVersion: exists ? expect_version : undefined })
+    if (cur === null && expect_version !== undefined) throw new Error(`No prompt "${name}" (it was deleted or renamed since version ${expect_version}); leave out expect_version to create it anew.`)
+    const r = await L.savePrompt({ name, title: ttl, body, description, tags, tool: tool === "any" ? "" : tool }, { create: cur === null, expectVersion: cur === null ? undefined : expect_version })
     return text(r.created ? `Saved ${name} (version 1).` : r.changed ? `Saved ${name} as version ${r.version}.` : `No change; ${name} stays at version ${r.version}.`)
   }),
 )

@@ -254,10 +254,16 @@ test("sync never carries the library", async () => {
     await sync.ensureRepo(repo)
   `], { encoding: "utf-8", env: { ...process.env, WS_ROOT: root } })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf-8"), /^library\/$/m)
+  assert.match(await fs.readFile(path.join(root, ".git", "info", "exclude"), "utf-8"), /^\/library\/$/m)
+  // Only the top folder: a workstream named "library" still syncs.
+  await fs.mkdir(path.join(root, "ws", "library"), { recursive: true })
+  await fs.writeFile(path.join(root, "ws", "library", "open.md"), "# open\n")
+  assert.equal(git("check-ignore", "-q", "library/prompts.db").status, 0)
+  assert.notEqual(git("check-ignore", "-q", "ws/library/open.md").status, 0)
   assert.doesNotMatch(await fs.readFile(path.join(root, ".gitignore"), "utf-8"), /library/)
   git("add", "-A")
-  assert.doesNotMatch(git("ls-files").stdout, /library/)
+  assert.doesNotMatch(git("ls-files").stdout, /^library\//m)
+  assert.match(git("ls-files").stdout, /^ws\/library\/open\.md$/m)
 })
 
 test("a new database opened by several processes at once is set up once", async () => {
@@ -286,4 +292,66 @@ test("an edit refused for a newer version keeps the editor's text", async () => 
   const kept = (await fs.readdir(L.DIR)).find((f) => f.startsWith("unsaved-keep-me-"))
   assert.equal(await fs.readFile(path.join(L.DIR, kept), "utf-8"), "Mine.")
   assert.equal((await L.getPrompt("keep-me")).body, "Theirs.")
+})
+
+test("review fixes: cleared fields travel, purged prompts stay gone, any-agent, exclude before the first write", async () => {
+  // A field cleared on one machine is cleared where the export is imported.
+  await L.savePrompt({ name: "clear-me", title: "C", body: "Body.", description: "Old", tags: ["a"], tool: "codex" })
+  const out = path.join(tmp, "export-clear")
+  await L.exportLibrary(out)
+  await L.savePrompt({ name: "clear-me", description: "", tags: [], tool: "" })
+  const cleared = path.join(tmp, "export-cleared")
+  await L.exportLibrary(cleared)
+  await L.importLibrary(path.join(out, "clear-me.md"))
+  assert.equal((await L.getPrompt("clear-me")).tool, "codex")
+  await L.importLibrary(path.join(cleared, "clear-me.md"))
+  const c = await L.getPrompt("clear-me")
+  assert.deepEqual([c.description, c.tags, c.tool], ["", [], null])
+
+  // A newer database is refused without being switched to WAL.
+  const newer = path.join(tmp, "newer-root")
+  await fs.mkdir(path.join(newer, "library"), { recursive: true })
+  const { DatabaseSync } = await import("node:sqlite")
+  const d = new DatabaseSync(path.join(newer, "library", "prompts.db"))
+  d.exec("PRAGMA user_version = 99")
+  d.close()
+  const r = ws(["lib"], { env: { WS_ROOT: newer } })
+  assert.match(r.stderr, /made by a newer ws/)
+  const d2 = new DatabaseSync(path.join(newer, "library", "prompts.db"))
+  assert.equal(d2.prepare("PRAGMA journal_mode").get().journal_mode, "delete")
+  d2.close()
+
+  // The library keeps itself out of a sync clone before ws sync has run there.
+  const clone = path.join(tmp, "clone-root")
+  await fs.mkdir(clone, { recursive: true })
+  spawnSync("git", ["init", "-q", clone])
+  assert.equal(ws(["lib", "add", "x", "--text", "y"], { env: { WS_ROOT: clone } }).status, 0)
+  assert.match(await fs.readFile(path.join(clone, ".git", "info", "exclude"), "utf-8"), /^\/library\/$/m)
+  spawnSync("git", ["-C", clone, "add", "-A"])
+  assert.equal(spawnSync("git", ["-C", clone, "ls-files"], { encoding: "utf-8" }).stdout, "")
+})
+
+test("review fixes in the MCP tools", async () => {
+  const client = new Client({ name: "test", version: "0" })
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../mcp/server.mjs", import.meta.url))], env: { ...process.env, WS_ROOT: process.env.WS_ROOT }, stderr: "pipe" }))
+  const call = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args })
+    return { text: r.content[0].text, error: !!r.isError }
+  }
+  try {
+    await call("ws_library_save", { name: "gone-soon", body: "Text.", tool: "codex" })
+    const before = (await L.getPrompt("gone-soon")).uses
+    await call("ws_library_get", { name: "gone-soon", use: false })
+    assert.equal((await L.getPrompt("gone-soon")).uses, before)
+    assert.match((await call("ws_library_save", { name: "gone-soon", tool: "any", expect_version: 1 })).text, /version 2/)
+    assert.equal((await L.getPrompt("gone-soon")).tool, null)
+    await L.archivePrompt("gone-soon")
+    await L.purgePrompt("gone-soon")
+    const back = await call("ws_library_save", { name: "gone-soon", body: "Old edit.", expect_version: 2 })
+    assert.equal(back.error, true)
+    assert.match(back.text, /deleted or renamed/)
+    await assert.rejects(L.getPrompt("gone-soon"), /No prompt/)
+  } finally {
+    await client.close()
+  }
 })

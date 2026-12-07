@@ -17,16 +17,17 @@ export function LibraryList() {
   const [tag, setTag] = useState("")
   const [openName, setOpenName] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [archived, setArchived] = useState(false)
   const seq = useRef(0) // only the newest request may set state
   const load = useCallback(async () => {
     const n = ++seq.current
     try {
-      const d = await api.library(query.trim(), tag)
+      const d = await api.library(query.trim(), tag, archived)
       if (n === seq.current) { setData(d); setError(null) }
     } catch (e) {
       if (n === seq.current) setError(errorText(e))
     }
-  }, [query, tag])
+  }, [query, tag, archived])
   useEffect(() => {
     const t = setTimeout(load, query ? 200 : 0)
     return () => clearTimeout(t)
@@ -55,7 +56,10 @@ export function LibraryList() {
             ))}
           </div>
         )}
-        <Button size="sm" className="ml-auto" onClick={() => { setCreating(true); setOpenName(null) }} disabled={creating}>New prompt</Button>
+        <Button size="sm" variant={archived ? "secondary" : "ghost"} className={`${CHIP} ml-auto`} aria-pressed={archived} onClick={() => { setArchived((v) => !v); setOpenName(null) }}>
+          Archived
+        </Button>
+        <Button size="sm" onClick={() => { setCreating(true); setOpenName(null) }} disabled={creating}>New prompt</Button>
       </div>
 
       {creating && (
@@ -64,7 +68,7 @@ export function LibraryList() {
 
       {!data.prompts.length && !error && (
         <p className="text-sm text-muted-foreground">
-          {query || tag ? "No saved prompts match." : <>No saved prompts yet. Add one here, or from a terminal: <code>ws library add &lt;name&gt;</code>. Mark values to fill in with <code>{"{{name}}"}</code>.</>}
+          {archived ? "No archived prompts." : query || tag ? "No saved prompts match." : <>No saved prompts yet. Add one here, or from a terminal: <code>ws library add &lt;name&gt;</code>. Mark values to fill in with <code>{"{{name}}"}</code>.</>}
         </p>
       )}
       {data.prompts.length > 0 && (
@@ -113,7 +117,7 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
   const missing = p.vars.filter((v) => !vars[v]?.length)
   async function copy() {
     try {
-      const r = await api.libraryAct<{ text: string }>({ action: "use", name, vars })
+      const r = await api.libraryAct<{ text: string }>({ action: "use", name, vars, version: p!.version })
       await navigator.clipboard.writeText(r.text)
       toast.success("Copied")
       onChange()
@@ -121,8 +125,9 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
   }
   async function archive() {
     try {
-      await api.libraryAct({ action: "archive", name })
-      toast.success(`Archived ${name}`, { description: `Every version is kept: ws library restore ${name}` })
+      await api.libraryAct({ action: p!.archived ? "restore" : "archive", name })
+      if (p!.archived) toast.success(`Restored ${name}`)
+      else toast.success(`Archived ${name}`, { description: `Every version is kept; the Archived filter shows it` })
       onClose()
       onChange()
     } catch (e) { toast.error(errorText(e)) }
@@ -148,7 +153,7 @@ function PromptDetail({ name, onChange, onClose }: { name: string; onChange: () 
           Copy{p.vars.length ? " filled in" : ""}
         </Button>
         <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Edit</Button>
-        <Button size="sm" variant="ghost" onClick={archive}>Archive</Button>
+        <Button size="sm" variant="ghost" onClick={archive}>{p.archived ? "Restore" : "Archive"}</Button>
         <span className="ml-auto text-xs text-muted-foreground">
           Terminal: <code>ws library go {name}{p.vars.map((v) => ` ${v}=…`).join("")}</code>
         </span>

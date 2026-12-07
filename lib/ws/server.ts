@@ -270,10 +270,10 @@ export type LibraryPrompt = {
   body?: string; excerpt?: string; latest?: number
 }
 
-export async function libraryData(q: string, tag: string) {
+export async function libraryData(q: string, tag: string, archived = false) {
   const query = q.trim().slice(0, 200)
   const t = tag.trim() || undefined
-  const prompts = (query ? await library.findPrompts(query, { tag: t }) : await library.listPrompts({ tag: t })) as LibraryPrompt[]
+  const prompts = (query ? await library.findPrompts(query, { tag: t, archived }) : await library.listPrompts({ tag: t, archived })) as LibraryPrompt[]
   return { prompts, tags: (await library.listTags()) as { tag: string; count: number }[], db: store.tildify(library.DB_FILE) as string }
 }
 
@@ -303,7 +303,9 @@ export async function libraryAction(body: any) {
   if (body.action === "use") {
     const vars = Object.create(null)
     for (const [k, v] of Object.entries(body.vars && typeof body.vars === "object" ? body.vars : {})) vars[k] = String(v)
-    const { prompt, text: out } = await library.renderPrompt(name, vars)
+    // The version the panel shows, so what is copied is what was read.
+    const version = Number.isInteger(body.version) ? body.version : undefined
+    const { prompt, text: out } = await library.renderPrompt(name, vars, { version })
     await library.recordUse(prompt.name, { via: "board", version: prompt.version })
     return { text: out as string }
   }

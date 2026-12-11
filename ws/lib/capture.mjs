@@ -9,6 +9,8 @@ import { loadGeminiSession, partText, wsToolName, isGeminiInjected } from "./gem
 import * as store from "./store.mjs"
 const { parseMd } = store
 import * as summarize from "./summarize.mjs"
+import { compose } from "./compose.mjs"
+import { loadConfig } from "./config.mjs"
 import { resolveTranscript, lineBatches } from "./transcript.mjs"
 
 export const INBOX_DIR = path.join(store.ROOT, "inbox")
@@ -331,13 +333,17 @@ const startedFile = (session) => {
 
 // Plain writes, not the store's: this is not a change to sync, and a start hook that
 // can't write it must still give the session its note.
-async function recordStart(session, wsId) {
+//
+// `named`: the person typed `ws go <id>` in the session, which says whose it is as plainly as
+// starting it with `ws go` does. A later start (the session is resumed) doesn't undo that.
+async function recordStart(session, wsId, { named = false } = {}) {
   if (!session) return
+  if (!named && (await startRecord(session))?.named) return
   try {
     const file = startedFile(session)
     if (!file) return
     await fs.mkdir(STARTED_DIR, { recursive: true })
-    await fs.writeFile(file, JSON.stringify({ session, ws: wsId, at: new Date().toISOString() }) + "\n")
+    await fs.writeFile(file, JSON.stringify({ session, ws: wsId, at: new Date().toISOString(), ...(named ? { named: true } : {}) }) + "\n")
     // Records older than a month go, checked at most once a day (the start hook stays fast).
     const swept = path.join(STARTED_DIR, ".swept")
     const last = await fs.stat(swept).then((st) => st.mtimeMs, () => 0)
@@ -480,12 +486,15 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   cwd = cwd || process.cwd()
   const list = await store.listWorkstreams({ logs: false }) // matching needs cwd and status only
   // Started for a workstream (WS_ID) that was merged into another since: it means that one.
-  if (wsId) wsId = store.mergedInto(list, wsId) || wsId
+  // `ws go <id>` typed in the session counts the same, and is the later word of the two.
+  const rec = await startRecord(session_id)
+  const typed = rec?.named ? store.mergedInto(list, rec.ws) || rec.ws : null
+  if (typed && list.some((w) => w.id === typed && w.status !== "archived")) wsId = typed
+  else if (wsId) wsId = store.mergedInto(list, wsId) || wsId
   // A session whose own workstream was merged away follows it, ahead of the folder: with that
   // workstream gone, a workstream whose folder contains its folder would claim the session.
   // Otherwise a live workstream that claims the folder decides; else the one that claimed
   // this session when it started.
-  const rec = await startRecord(session_id)
   const match = matchWorkstream(list, cwd, wsId)
   const byFolder = (wsId ? null : mergedStart(list, rec)) || match.link || startedIn(list, rec, cwd)
 
@@ -516,7 +525,7 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   let backFrom = null
   // A person's filing stands: a session they refiled or assigned by hand stays where they put
   // it when it is resumed and ends again, unless it was started for a workstream (WS_ID).
-  if (!match.named) {
+  if (!match.named || wsId === typed) {
     const byHand = (l) => l.session === session_id && HAND_FILED.includes(l.filed_by)
     const put = (await store.listWorkstreams()).find((w) => w.status !== "archived" && w.logs.some(byHand))
     if (put) { link = put.id; filedBy = put.logs.find(byHand).filed_by }
@@ -614,7 +623,7 @@ async function linkSession(link, meta, session_id, t) {
     // guess, nor turn a person's filing into WS_ID's.
     const filedBy = ["ws_id", ...HAND_FILED].includes(data.filed_by) ? { filed_by: data.filed_by } : {}
     await writeLogFile(existing.file, { ...data, ...meta, ...filedBy, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
-    return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") }
+    return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") && data.unreviewed !== true }
   }
   const file = await store.appendLog(link, { ...meta, source: "hook", summary: `(auto) ${t.title || "untitled session"}` })
   return { action: "linked", ws: link, file, notes: false }
@@ -626,7 +635,14 @@ const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) 
 
 // A file that can't be read or parsed is skipped (and reported through `broken`), so one
 // bad hand edit never takes down `ws ls`, search or the board.
-export async function listInbox({ broken } = {}) {
+//
+// `recent` is for the views people read: a row nobody assigned within `expireDays`
+// (config.json, 14) is left out. It stays on disk, where `ws find` and `ws inbox --all` find
+// it, and nothing is written, so machines that share the data can't disagree about it.
+/** @param {{ broken?: { id: string, error: string }[], recent?: boolean }} [opts] */
+export async function listInbox({ broken, recent = false } = {}) {
+  const { expireDays } = recent ? await loadConfig() : {}
+  const oldest = expireDays ? Date.now() - expireDays * 864e5 : null
   let files = []
   try { files = (await fs.readdir(INBOX_DIR)).filter((f) => f.endsWith(".md")).sort().reverse() } catch { return [] }
   const out = []
@@ -634,6 +650,7 @@ export async function listInbox({ broken } = {}) {
     const file = path.join(INBOX_DIR, f)
     try {
       const { data } = parseMd(await fs.readFile(file, "utf-8"))
+      if (oldest !== null && new Date(data.ended).getTime() < oldest) continue
       out.push({ file, ...data })
     } catch (e) {
       if (e.code === "ENOENT") continue // handled meanwhile
@@ -1025,8 +1042,10 @@ async function startContextInner({ cwd, wsId, session_id }) {
   if (link) {
     await recordStart(session_id, link)
     const w = list.find((x) => x.id === link)
-    const open = (await store.readOpen(link)).items.filter((i) => !i.done)
-    const shown = open.slice(0, 8).map((i) => `  ${i.id} ${i.text.length > 110 ? i.text.slice(0, 107) + "…" : i.text}`)
+    // What the user marked next comes first; ideas are not open work and stay out.
+    const all = (await store.readOpen(link)).items.filter(store.isLive)
+    const open = [...all.filter((i) => i.mark === "next"), ...all.filter((i) => i.mark !== "next")]
+    const shown = open.slice(0, 8).map((i) => `  ${i.mark === "next" ? "[next] " : ""}${i.id} ${i.text.length > 110 ? i.text.slice(0, 107) + "…" : i.text}`)
     const decided = (await store.readDecisions(link)).decisions.filter((d) => d.active)
     const dshown = decided.slice(0, 5).map((d) => `  ${d.id} ${d.text.length > 110 ? d.text.slice(0, 107) + "…" : d.text}`)
     // How many summary drafts wait for review: the number only. Their wording is a local
@@ -1048,4 +1067,38 @@ async function startContextInner({ cwd, wsId, session_id }) {
     return `[ws] Several workstreams live in this folder: ${candidates.join(", ")}. If the task belongs to one, use ws_show(<id>) (ask the user which if it isn't clear). A session that logs its notes to one workstream with ws_log is filed under it.`
   }
   return ""
+}
+
+// ------------------------------------------------------------ `ws go` typed in a session
+// "ws go <id>" typed to Claude Code as a message means what it means in a terminal: pick this
+// workstream up. The hook sees every message, so anything but exactly that is let through
+// without a word. Claude Code cuts a hook's context off at 10,000 characters: a longer prompt
+// is fetched by the agent instead.
+const GO_RE = /^\s*\/?ws\s+go\s+([a-z0-9][a-z0-9-]*)\s*$/i
+const HOOK_CHARS = 9_000
+export async function promptContext({ prompt, cwd, session_id }) {
+  const m = String(prompt || "").match(GO_RE)
+  if (!m) return ""
+  const asked = m[1].toLowerCase()
+  const list = await store.listWorkstreams({ logs: false })
+  const id = list.some((w) => w.id === asked) ? asked : store.mergedInto(list, asked)
+  const w = list.find((x) => x.id === id)
+  if (!w) {
+    const parts = asked.split("-").filter((p) => p.length > 2)
+    const near = list.filter((x) => x.status !== "archived" && (x.id.includes(asked) || asked.includes(x.id) || parts.some((p) => x.id.split("-").includes(p)))).map((x) => x.id).slice(0, 6)
+    return `[ws] The user typed "ws go ${asked}", but there is no workstream with that id.${near.length ? ` Close: ${near.join(", ")}. Ask which one they mean.` : " ws_list shows them all."}`
+  }
+  if (w.status !== "archived") await recordStart(session_id, id, { named: true })
+  const here = canon(cwd || process.cwd()), home = w.cwd && path.isAbsolute(w.cwd) ? canon(w.cwd) : null
+  const head = [
+    `[ws] The user typed "ws go ${asked}": pick up workstream "${id}" (${w.title})${id !== asked ? `, which ${asked} was merged into` : ""}${["active", "waiting"].includes(w.status) ? "" : `. It is ${w.status}`}. This session is now filed under it. Don't run \`ws go\` in the shell: it opens an editor and starts another session.`,
+    home && !under(here, home) ? `Its project folder is ${store.tildify(w.cwd)}, not this session's folder: use that path.` : "",
+  ].filter(Boolean).join(" ")
+  const then = "Read what it points to, then say briefly where things stand and go on with what is marked next. If nothing is, suggest what to do first and ask."
+  let body
+  try { body = (await compose(id, { tool: "claude" })).text } catch (e) {
+    return `${head}\nIts resume prompt can't be built (${store.oneLine(e.message).slice(0, 600)}). Tell the user, and work from ws_show with id "${id}". ${then}`
+  }
+  const whole = `${head} Its resume prompt follows; a [bracketed] part in it is a blank the user would have filled in, so ask about it only if you need to. ${then}\n\n${body}`
+  return whole.length <= HOOK_CHARS ? whole : `${head}\nIts resume prompt is too long to include here: call ws_compose with id "${id}" now (or run \`ws prompt ${id} --no-copy\`) and take the result as the user's request. ${then}`
 }

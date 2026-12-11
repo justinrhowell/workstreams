@@ -47,7 +47,7 @@ test("classifyHook: only whole ws commands are ours; ws inside a custom command 
 test("mergeHooks adds ws entries, keeps everything else, and is a no-op the second time", () => {
   const before = { model: "x", hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "other-tool start" }] }] } }
   const { settings, changes } = mergeHooks(before, "claude", DEF)
-  assert.deepEqual(changes, ["added SessionStart", "added SessionEnd"])
+  assert.deepEqual(changes, ["added SessionStart", "added SessionEnd", "added UserPromptSubmit"])
   assert.equal(settings.model, "x")
   assert.equal(settings.hooks.SessionStart[0].hooks[0].command, "other-tool start")
   assert.equal(settings.hooks.SessionEnd[0].hooks[0].command, "/bin/ws hook claude end")
@@ -88,7 +88,7 @@ test("mergeHooks updates a hand-written ws hook in place", () => {
 test("removeHooks takes out only ws's own entries", () => {
   const { settings } = mergeHooks({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "other" }] }] }, theme: "dark" }, "claude", DEF)
   const r = removeHooks(settings, "claude")
-  assert.deepEqual(r.changes, ["removed SessionStart", "removed SessionEnd"])
+  assert.deepEqual(r.changes, ["removed SessionStart", "removed SessionEnd", "removed UserPromptSubmit"])
   assert.deepEqual(r.settings, { hooks: { SessionStart: [{ hooks: [{ type: "command", command: "other" }] }] }, theme: "dark" })
 })
 

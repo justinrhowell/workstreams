@@ -18,9 +18,12 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
+// After this many days a draft's suggestions lapse and an unassigned session leaves the inbox.
+export const EXPIRE_DAYS = 14
+
 export function validateConfig(raw) {
   const problems = []
-  const out = { llm: {}, board: {} }
+  const out = { llm: {}, board: {}, expireDays: EXPIRE_DAYS }
   if (raw === undefined) return { ...out, problems }
   if (!isObj(raw)) return { ...out, problems: ["config.json must be a JSON object; ignoring it"] }
 
@@ -95,6 +98,10 @@ export function validateConfig(raw) {
   if (raw.me !== undefined) {
     const names = Array.isArray(raw.me) ? raw.me : [raw.me]
     if (!names.length || !names.every((n) => typeof n === "string" && n.trim() && n.length <= 60 && !/[\r\n@]/.test(n))) problems.push('me must be your name as it appears in "waiting on", or a list of names (no "@")')
+  }
+  if (raw.expireDays !== undefined) {
+    if (Number.isInteger(raw.expireDays) && raw.expireDays >= 0 && raw.expireDays <= 3650) out.expireDays = raw.expireDays
+    else problems.push("expireDays must be a whole number of days (0: never)")
   }
   if (raw.paths !== undefined && (!isObj(raw.paths) || !Object.values(raw.paths).every((v) => typeof v === "string" && v))) problems.push("paths must map a stored path to this machine's path, both strings")
   return { ...out, problems }

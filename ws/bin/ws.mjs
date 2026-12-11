@@ -17,7 +17,7 @@ import { renderUnit, systemdService } from "../lib/board-service.mjs"
 import { fileURLToPath } from "node:url"
 import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
-import { waitingItems, ageOf } from "../lib/waiting.mjs"
+import { waitingItems, markedItems, ageOf } from "../lib/waiting.mjs"
 import * as groups from "../lib/groups.mjs"
 import { mergeWorkstream, describeMerge, moveItem } from "../lib/combine.mjs"
 // The prompt library (lib/library.mjs) loads node:sqlite, so it is imported only by `ws library`.
@@ -75,13 +75,19 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws delete <id> [--yes]           move it to the trash (restorable)
   ws trash [restore <name> | empty [<name>] --yes]
   ws set <id> key=value ...        e.g. status=waiting "waiting_on=client: next batch"
-  ws item add <id> "text" [--waiting WHO]
+  ws next [<id>] [--all] [--json]  the items marked next, across workstreams: what to work on now
+  ws ideas [<id>] [--all] [--json] the ideas kept for later (not counted as open work)
+  ws item add <id> "title" [--waiting WHO] [--note N] [--next | --idea]
+                                   a title over 200 characters is cut and the rest kept as a note
+  ws item show <id> <ITEM…>        an item whole, with its notes
+  ws item note <id> <ITEM> "text"  add a dated note under an item
+  ws item next|idea|open <id> <ITEM…>   mark items next (at most 3 per workstream) or idea, or take the mark off
   ws item close <id> <ITEM> [--session S] [--note N]
-  ws item edit <id> <ITEM> [--text T] [--waiting WHO]
+  ws item edit <id> <ITEM> [--text T] [--waiting WHO] [--note N]
   ws item move <id> <ITEM> <to> [--across-shares]
                                    move one item to another workstream (new ID there; the old one still finds it)
   ws item dates [<id>]             date items added before ws recorded dates, from the session logs that added them
-  ws waiting [WHO] [--me] [--all] [--json]
+  ws waiting [WHO] [--me] [--all] [--limit N] [--json]
                                    open items that wait on someone, by person, oldest first (--me: on you; --all adds parked)
   ws decide <id> "decision" [--why W] [--rejected "A; B"] [--evidence E] [--supersedes ID]
   ws decisions <id> [--all]        settled choices (--all includes superseded)
@@ -90,7 +96,7 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                                    folders that contain other workstreams', and open items in done or archived workstreams
   ws doctor --overlap [--json]     only what overlaps: shared folders and prefixes, hidden open items, no group
   ws mirror <id> [file] [--force]  opt in: keep a generated open-items block in a project doc
-  ws inbox                         sessions that ended outside any workstream
+  ws inbox [--all]                 sessions that ended outside any workstream in the last 14 days (--all: older ones too)
   ws inbox assign <n> <id> ["summary"] | ws inbox new <n> <id> | ws inbox ignore <n> [--cwd] | ws inbox clear
   ws inbox relink [--dry-run]      file rows whose session logged its notes to one workstream under that workstream
   ws refile <session> <id|inbox> [--from ID] [--dry-run] [--across-shares]
@@ -101,6 +107,9 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws review                        model-drafted proposals for sessions that ended without notes
   ws review show <n> | accept <n> [--no-close] [--no-add] [--no-decide] [--no-summary] [--confirm ID,…] [--confirm-decision K,…] | reject <n>
   ws review move <n> <id|inbox>    the session isn't that workstream's: refile it (its draft is dropped, a new one is drafted there)
+  ws tidy [--dry-run] [--days N]   let drafts nobody reviewed in 14 days lapse: the summary stays in the session's log,
+                                   marked unreviewed, and nothing it proposed is applied. Runs by itself once a day
+                                   ("expireDays" in config.json; 0 turns it and the inbox's limit off)
   ws summarize --drain             process the summary queue now (needs llm.url in config.json)
   ws summarize --requeue           retry jobs that failed 5 times (bad model output)
   ws summarize <id> --session S    queue one linked session for a proposal
@@ -111,7 +120,7 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws board --rebuild | --status    rebuild after updating ws, then restart; or show service state
   ws board --dev [--port N]        run a dev server in this terminal instead
   ws version                       the version of ws on this machine
-  ws hook <claude|codex|gemini> <start|end>  hook entry point (reads the hook JSON on stdin; never fails)
+  ws hook <claude|codex|gemini> <start|end|prompt>  hook entry point (reads the hook JSON on stdin; never fails)
   ws sync [--status] [--quiet]     share the data with your other machines through git (docs/SYNC.md); runs by
                                    itself after writes once sync is set up in config.json
   ws sync --install | --uninstall  also sync every 2 minutes in the background (launchd / systemd user timer)
@@ -135,6 +144,7 @@ const { values: opt, positionals: args } = parseArgs({
     tag: { type: "string" }, description: { type: "string" }, file: { type: "string" },
     length: { type: "string" }, require: { type: "string", multiple: true }, input: { type: "string", multiple: true },
     draft: { type: "boolean" }, release: { type: "boolean" }, hash: { type: "string" }, run: { type: "string" }, use: { type: "string" },
+    next: { type: "boolean" }, idea: { type: "boolean" },
     overlap: { type: "boolean" }, from: { type: "string" }, relink: { type: "boolean" }, "include-older": { type: "boolean" },
   },
 })
@@ -188,7 +198,7 @@ async function cmdLs(statuses = []) {
   const inScope = (w) => (group === undefined || groups.groupKey(w.group) === groups.groupKey(group)) && (!opt.ungrouped || !w.group)
   const inStatus = (w) => (statuses.length ? statuses.includes(w.status) : opt.all || ["active", "waiting"].includes(w.status))
   const shown = all.filter((w) => inScope(w) && inStatus(w))
-  const openOf = async (w) => (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+  const openOf = async (w) => (await store.readOpen(w.id)).items.filter(store.isLive).length
   // Group headings unless one group (or none) was asked for, or no workstream shown has one.
   const sections = groups.groupsOf(shown)
   const grouped = !opt.flat && group === undefined && !opt.ungrouped && sections.some((g) => g.key)
@@ -270,7 +280,11 @@ async function cmdShow(id) {
   if (w.brief) console.log(`\n${w.brief}`)
   const { items } = await store.readOpen(id)
   console.log(`\n${bold("Open")}`)
-  for (const i of items.filter((i) => !i.done)) console.log(`  ${i.id.padEnd(6)} ${i.text}${i.waiting ? dim(`  @${i.waiting}`) : ""}${i.added ? dim(`  · ${ageOf(i.added)}`) : ""}`)
+  const row = (i) => console.log(`  ${i.id.padEnd(6)} ${i.mark === "next" ? bold("[next] ") : ""}${store.itemTitle(i)}${i.waiting ? dim(`  @${i.waiting}`) : ""}${i.added ? dim(`  · ${ageOf(i.added)}`) : ""}${store.itemMore(i) ? dim(`  · ${store.itemMore(i)}`) : ""}`)
+  const open = items.filter(store.isLive), ideas = items.filter(store.isIdea)
+  for (const i of [...open.filter((i) => i.mark === "next"), ...open.filter((i) => i.mark !== "next")]) row(i)
+  if (open.some(store.itemMore)) console.log(dim(`  (ws item show ${id} <ITEM> shows one whole)`))
+  if (ideas.length) console.log(dim(`\n  ${ideas.length} idea${ideas.length === 1 ? "" : "s"}, not counted as open: ws ideas ${id}`))
   const decided = (await store.readDecisions(id)).decisions.filter((d) => d.active)
   if (decided.length) {
     console.log(`\n${bold("Decided")}`)
@@ -278,7 +292,7 @@ async function cmdShow(id) {
   }
   if (w.logs.length) {
     console.log(`\n${bold("Recent sessions")}`)
-    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.summary.split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
+    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.unreviewed === true ? dim("(model summary, not reviewed) ") : ""}${l.summary.split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
   }
 }
 
@@ -528,23 +542,41 @@ async function cmdSet(id, pairs) {
 async function cmdItem(sub, id, rest) {
   need(id, "<id>")
   if (sub === "add") {
-    const i = await store.addItem(id, need(rest.join(" "), "text"), { waiting: opt.waiting })
-    console.log(`Added ${i.id}: ${i.text}`)
+    if (opt.next && opt.idea) die("--next or --idea, not both")
+    const given = need(rest.join(" "), "text")
+    const i = await store.addItem(id, given, { waiting: opt.waiting, note: opt.note, mark: opt.next ? "next" : opt.idea ? "idea" : null })
+    console.log(`Added ${i.id}${i.mark ? ` (${i.mark})` : ""}: ${i.text}`)
+    if (store.splitTitle(given).rest) console.log(dim(`The title was over ${store.TITLE_MAX} characters, so it was cut there; the rest is kept as a note (ws item show ${id} ${i.id}).`))
   } else if (sub === "close") {
     for (const itemId of need(rest.length && rest, "<ITEM>")) {
       const i = await store.closeItem(id, itemId, { session: opt.session, note: opt.note })
       console.log(`Closed ${i.id}: ${i.text}`)
     }
   } else if (sub === "edit") {
-    const i = await store.editItem(id, need(rest[0], "<ITEM>"), { text: opt.text, waiting: opt.waiting })
+    const i = await store.editItem(id, need(rest[0], "<ITEM>"), { text: opt.text, waiting: opt.waiting, note: opt.note })
     console.log(`Updated ${i.id}: ${i.text}${i.waiting ? ` @${i.waiting}` : ""}`)
+  } else if (sub === "note") {
+    const i = await store.editItem(id, need(rest[0], "<ITEM>"), { note: need(rest.slice(1).join(" "), "text") })
+    console.log(`Noted on ${i.id}: ${store.itemTitle(i)}`)
+  } else if (["next", "idea", "open"].includes(sub)) {
+    for (const i of await store.markItems(id, need(rest.length && rest, "<ITEM>"), sub === "open" ? null : sub)) console.log(`${i.id} ${sub === "open" ? "is a plain open item" : `marked ${sub}`}: ${store.itemTitle(i)}`)
+  } else if (sub === "show") {
+    const { items } = await store.readOpen(id)
+    for (const itemId of need(rest.length && rest, "<ITEM>")) {
+      const i = items.find((i) => i.id.toUpperCase() === itemId.toUpperCase()) || die(`${itemId} not found in ${id}`)
+      console.log(`${bold(i.id)} ${i.done ? dim(`[closed ${i.closed || ""}] `) : i.mark ? dim(`[${i.mark}] `) : ""}${i.text}`)
+      if (i.waiting) console.log(dim(`  waiting on ${i.waiting}`))
+      if (i.added) console.log(dim(`  added ${i.added}`))
+      for (const n of store.notesOf(i)) console.log(`  ${dim(n.date)} ${n.text}`)
+      for (const l of (i.extra || []).filter((l) => !/^note: \d{4}-/.test(l))) console.log(dim(`  ${l}`))
+    }
   } else if (sub === "move") {
     // An option this command doesn't have must not be dropped silently: with --dry-run that would move the item.
     if (opt["dry-run"]) die("ws item move has no --dry-run: it moves one item, and says where it went")
     const r = await moveItem(id, need(rest[0], "<ITEM>"), need(rest[1], "<to>"), { acrossShares: !!opt["across-shares"] })
     console.log(describeMove(r))
   } else if (!sub || sub === "ls") {
-    for (const i of (await store.readOpen(id)).items.filter((i) => !i.done)) console.log(`${i.id}\t${i.text}`)
+    for (const i of (await store.readOpen(id)).items.filter(store.isLive)) console.log(`${i.id}\t${i.text}`)
   } else die(`unknown: ws item ${sub}`)
 }
 
@@ -582,14 +614,47 @@ async function cmdWaiting(who) {
     return
   }
   const width = Math.max(60, (process.stdout.columns || 120) - 40)
+  const limit = Math.max(0, Number(opt.limit) || 0)
   for (const g of groups) {
     console.log(`${bold(g.name)}${g.me && g.name !== "you" ? dim(" (you)") : ""}  ${dim(`${g.items.length} open`)}`)
-    for (const i of g.items) {
-      const text = i.text.length > width ? i.text.slice(0, width - 1) + "…" : i.text
+    for (const i of limit ? g.items.slice(0, limit) : g.items) {
+      const text = i.title.length > width ? i.title.slice(0, width - 1) + "…" : i.title
       console.log(`  ${dim(ageOf(i.added).padStart(5))}  ${i.ws.padEnd(24)} ${i.id.padEnd(7)} ${text}`)
     }
+    if (limit && g.items.length > limit) console.log(dim(`         … ${g.items.length - limit} more`))
   }
   if (opt.me && !store.LOCAL.me.length) console.log(dim(`\nOnly items waiting on "user" or "me" are counted as yours. Add "me": "Your Name" to ${store.tildify(path.join(store.ROOT, "config.json"))} to include your name.`))
+}
+
+// `ws next` and `ws ideas`.
+async function cmdMarked(mark, id) {
+  const broken = []
+  const rows = await markedItems(mark, { ws: id, all: !!opt.all, broken })
+  reportBroken(broken)
+  if (opt.json) return console.log(JSON.stringify(rows, null, 2))
+  if (!rows.length) return console.log(mark === "next" ? `Nothing is marked next${id ? ` in ${id}` : ""}. Mark a few: ws item next ${id || "<id>"} <ITEM…>` : `No ideas kept${id ? ` in ${id}` : ""}. Keep one: ws item idea ${id || "<id>"} <ITEM>`)
+  let last = null
+  for (const i of rows) {
+    if (i.ws !== last) console.log(`${last ? "\n" : ""}${bold(i.ws)}  ${dim(i.wsTitle)}`)
+    last = i.ws
+    console.log(`  ${i.id.padEnd(7)} ${i.title}${i.waiting ? dim(`  @${i.waiting}`) : ""}${i.more ? dim(`  · ${i.more}`) : ""}`)
+  }
+}
+
+async function cmdTidy() {
+  const days = opt.days === undefined ? CONFIG.expireDays : Number(opt.days)
+  if (!Number.isInteger(days) || days < 0) die("--days must be a whole number")
+  const dry = !!opt["dry-run"]
+  const out = days ? await summarize.expireDrafts({ days, dryRun: dry }) : []
+  if (opt.quiet) return
+  for (const r of out) {
+    if (r.error) { console.log(`${bold(r.ws)}: left alone (${r.error})`); continue }
+    const left = Object.entries(r.left || {}).map(([k, v]) => `${v.length} ${k}`).join(", ")
+    console.log(`${bold(r.ws)} ${dim(`${String(r.created).slice(0, 10)} ${store.sessionTag(r.session)}`)} ${r.kept ? `summary kept in the log: ${r.summary}` : "no summary kept (the session has notes, or the draft was off-topic)"}${left ? dim(`  · not applied: ${left}`) : ""}`)
+  }
+  const n = out.filter((r) => !r.error).length
+  const old = CONFIG.expireDays ? (await capture.listInbox()).length - (await capture.listInbox({ recent: true })).length : 0
+  console.log(dim(`${n} draft${n === 1 ? "" : "s"} over ${days} days old${dry ? " would lapse; run without --dry-run" : " lapsed"}.${old ? ` ${old} inbox session${old === 1 ? " is" : "s are"} older than ${CONFIG.expireDays} days and left out of \`ws inbox\` (--all lists ${old === 1 ? "it" : "them"}).` : ""}`))
 }
 
 async function cmdDecide(id, rest) {
@@ -624,7 +689,7 @@ async function cmdLog(id, rest) {
 // regrouped: the inputs of a consolidation review in one call. Findings, never failures.
 async function overlapReport(list) {
   const open = new Map()
-  for (const w of list) open.set(w.id, (await store.readOpen(w.id)).items.filter((i) => !i.done).length)
+  for (const w of list) open.set(w.id, (await store.readOpen(w.id)).items.filter(store.isLive).length)
   const live = list.filter((w) => w.status !== "archived")
   const sameFolder = new Map()
   for (const w of live) if (w.cwd && path.isAbsolute(w.cwd)) sameFolder.set(capture.canon(w.cwd), [...(sameFolder.get(capture.canon(w.cwd)) || []), w.id])
@@ -683,20 +748,24 @@ async function cmdDoctor(id) {
 }
 
 async function cmdInbox(sub, a, b, rest) {
-  const rows = await capture.listInbox()
+  const rows = await capture.listInbox({ recent: !opt.all })
+  const every = opt.all ? rows : await capture.listInbox() // a session named by its id can be an older one
   const pickRow = (n) => {
-    const r = /^\d+$/.test(n || "") ? rows[Number(n) - 1] : rows.find((r) => r.session?.startsWith(n || "\0"))
+    const r = /^\d+$/.test(n || "") ? rows[Number(n) - 1] : every.find((r) => r.session?.startsWith(n || "\0"))
     if (!r) die(`No inbox row "${n}". Run \`ws inbox\` to see numbers.`)
     return r
   }
   if (!sub || sub === "ls") {
-    if (!rows.length) return console.log("Inbox empty.")
+    const older = every.length - rows.length
+    const left = older ? dim(`${older} older session${older === 1 ? "" : "s"} not listed: ws inbox --all`) : ""
+    if (!rows.length) return console.log(`Inbox empty.${left ? ` ${left}` : ""}`)
     rows.forEach((r, i) => console.log(
       `${String(i + 1).padStart(3)}. ${String(r.ended || "").slice(0, 10)} ${(r.tool || "").padEnd(6)} ${bold(r.title || "(untitled)")}\n` +
       dim(`     ${r.cwd}  ·  ${r.user_turns ?? "?"} turns, ${(r.files_touched || []).length} files`) +
       (r.suggestions?.length ? `\n     → ${r.suggestions.join(", ")}` : ""),
     ))
-    console.log(dim(`\nws inbox assign <n> <id> | new <n> <id> | ignore <n> [--cwd] | relink | clear`))
+    console.log(dim(`\nws inbox assign <n> <id> | new <n> <id> | ignore <n> [--cwd] | relink | clear${opt.all && every.length ? "  (with --all the numbers differ: pass --all to these too)" : ""}`))
+    if (left) console.log(left)
   } else if (sub === "assign") {
     const r = pickRow(a)
     const id = need(b || r.suggestions?.[0], "<id>")
@@ -713,7 +782,7 @@ async function cmdInbox(sub, a, b, rest) {
   } else if (sub === "relink") {
     const moved = await capture.relinkInbox({ dryRun: !!opt["dry-run"] })
     for (const m of moved) console.log(`${opt["dry-run"] ? "would file" : "filed"} "${m.title || "untitled"}" under ${bold(m.ws)}: ${store.tildify(m.file)}`)
-    console.log(moved.length ? dim(`${moved.length} of ${rows.length} inbox row(s)${opt["dry-run"] ? " would move; run without --dry-run to file them" : " filed"}.`) : "No inbox row logged its notes to exactly one workstream.")
+    console.log(moved.length ? dim(`${moved.length} of ${every.length} inbox row(s)${opt["dry-run"] ? " would move; run without --dry-run to file them" : " filed"}.`) : "No inbox row logged its notes to exactly one workstream.")
   } else if (sub === "clear") {
     for (const r of rows) await capture.ignoreInbox(r)
     console.log(`Cleared ${rows.length}.`)
@@ -1178,8 +1247,12 @@ async function cmdHook(tool, event) {
       try { if (process.env.WS_NO_SPAWN !== "1" && (await summarize.listQueue()).length && (await summarize.llmConfig())) summarize.spawnDrain() } catch {}
       // Pick up other machines' changes in the background (never delays the session).
       try { sync.kick() } catch {}
+      try { if (process.env.WS_NO_SPAWN !== "1" && CONFIG.expireDays && (await summarize.tidyDue())) summarize.spawnTidy() } catch {}
       const note = await capture.startContext(ctx)
       if (note) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: note } }) + "\n")
+    } else if (event === "prompt") {
+      const note = await capture.promptContext({ ...ctx, prompt: p.prompt })
+      if (note) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } }) + "\n")
     } else if (event === "end") {
       const r = await capture.captureSession(ctx)
       if (process.env.WS_DEBUG) console.error(JSON.stringify(r))
@@ -1534,7 +1607,10 @@ const ONLY = {
   setup: ["claude", "codex", "gemini", "dry-run", "no-link", "no-hooks", "no-mcp", "no-skill", "uninstall", "help"],
   board: ["install", "uninstall", "rebuild", "status", "dev", "port", "no-open", "help"],
   sync: ["status", "quiet", "wait", "install", "uninstall", "json", "help"],
-  waiting: ["me", "all", "json", "help"],
+  waiting: ["me", "all", "limit", "json", "help"],
+  next: ["all", "json", "help"],
+  ideas: ["all", "json", "help"],
+  tidy: ["dry-run", "days", "quiet", "help"],
   ls: ["all", "group", "ungrouped", "flat", "json", "help"],
   list: ["all", "group", "ungrouped", "flat", "json", "help"],
   groups: ["all", "json", "help"],
@@ -1656,6 +1732,9 @@ try {
   else if (cmd === "set") await cmdSet(rest[0], rest.slice(1))
   else if (cmd === "item" && rest[0] === "dates") await cmdItemDates(rest[1])
   else if (cmd === "item") await cmdItem(rest[0], rest[1], rest.slice(2))
+  else if (cmd === "next") await cmdMarked("next", rest[0])
+  else if (cmd === "ideas" || cmd === "idea") await cmdMarked("idea", rest[0])
+  else if (cmd === "tidy") await cmdTidy()
   else if (cmd === "waiting") await cmdWaiting(rest.join(" ") || undefined)
   else if (cmd === "decide") await cmdDecide(rest[0], rest.slice(1))
   else if (cmd === "decisions") await cmdDecisions(rest[0])
@@ -1674,7 +1753,7 @@ try {
   else if (cmd === "stale") await cmdStale()
   else if (cmd === "mirror") await cmdMirror(rest[0], rest[1])
   else if (cmd === "inbox") await cmdInbox(rest[0], rest[1], rest[2], rest.slice(3))
-  else if (cmd === "hook") await cmdHook(need(rest[0], "claude|codex|gemini"), need(rest[1], "start|end"))
+  else if (cmd === "hook") await cmdHook(need(rest[0], "claude|codex|gemini"), need(rest[1], "start|end|prompt"))
   else if (cmd === "sync") await cmdSync()
   else if (cmd === "merge-driver") await cmdMergeDriver(rest)
   else die(`unknown command "${cmd}"\n\n${HELP}`)

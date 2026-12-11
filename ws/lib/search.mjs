@@ -71,7 +71,7 @@ async function records({ ws, kinds }) {
     }
     if (want("item")) {
       for (const i of (await store.readOpen(w.id)).items) {
-        out.push({ ...base, kind: "item", id: i.id, state: i.done ? "closed" : "open", waiting: i.waiting, closed: i.closed, moved: (i.extra || []).map((e) => /^moved: (.+)$/.exec(e)?.[1]).find(Boolean),
+        out.push({ ...base, kind: "item", id: i.id, state: i.done ? "closed" : "open", mark: i.done ? null : i.mark, waiting: i.waiting, closed: i.closed, moved: (i.extra || []).map((e) => /^moved: (.+)$/.exec(e)?.[1]).find(Boolean),
           main: join(i.id, i.text), body: join(i.id, i.text, i.waiting, i.closed, i.extra), date: i.closed ? String(i.closed).slice(0, 10) : null })
       }
     }
@@ -84,7 +84,7 @@ async function records({ ws, kinds }) {
     if (want("log")) {
       for (const l of w.logs) {
         out.push({ ...base, kind: "log", id: path.basename(l.file, ".md"), state: "logged", session: l.session || null, tool: l.tool || "",
-          main: join(l.title, l.summary), body: join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added), date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
+          main: join(l.title, l.summary), body: join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added, l.draft_expired?.add, l.draft_expired?.decide), date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
       }
     }
   }
@@ -146,7 +146,7 @@ export function formatResult(r) {
   const tag = {
     workstream: `[workstream, ${r.state}]`,
     // An item that `ws item move` took elsewhere says where, so the old ID leads to the new one.
-    item: r.state === "closed" ? (moved ? `[item moved to ${moved[1]} as ${moved[2]}${r.date ? ` ${r.date}` : ""}]` : `[closed item${r.date ? ` ${r.date}` : ""}]`) : `[open item${r.waiting ? `, waiting on ${r.waiting}` : ""}]`,
+    item: r.state === "closed" ? (moved ? `[item moved to ${moved[1]} as ${moved[2]}${r.date ? ` ${r.date}` : ""}]` : `[closed item${r.date ? ` ${r.date}` : ""}]`) : `[${r.mark === "idea" ? "idea, not open work" : r.mark === "next" ? "open item, next" : "open item"}${r.waiting ? `, waiting on ${r.waiting}` : ""}]`,
     decision: r.state === "superseded" ? `[superseded decision${r.superseded_by ? ` → ${r.superseded_by}` : ""}]` : `[decision${day ? ` ${day}` : ""}]`,
     log: `[session ${day}${r.tool ? ` ${r.tool}` : ""}]`,
     inbox: `[inbox session ${day}${r.tool ? ` ${r.tool}` : ""}]`,

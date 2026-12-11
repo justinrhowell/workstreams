@@ -77,6 +77,14 @@ Tool output is never sent, including the output of `!` shell commands and slash 
 
 Your name as it appears in "waiting on", or a list of names (`["Dana", "DK"]`; the first is the one ws writes). With it set, `ws waiting --me` and the board's "Waiting on" tab list your items first, and an item an agent adds as waiting on "user" or "me" is stored under your name. Without it, only items waiting on "user" or "me" count as yours. Set it on each machine you use.
 
+### `expireDays`
+
+```json
+{ "expireDays": 14 }
+```
+
+How many days an unreviewed draft and an unassigned inbox session stay in their lists (14 when unset; 0: for good). After that a draft's summary is kept in the session's log, marked as not reviewed, and nothing it proposed is applied; an inbox session is only left out of the list (`ws inbox --all` shows it). Drafts lapse once a day in the background, or with `ws tidy` (`--dry-run` shows what would).
+
 ## Environment variables
 
 | Variable | Overrides | Notes |
@@ -181,6 +189,7 @@ Claude Code, in `~/.claude/settings.json`:
 {
   "hooks": {
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "ws hook claude start", "timeout": 10 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "ws hook claude prompt", "timeout": 10 }] }],
     "SessionEnd":   [{ "hooks": [{ "type": "command", "command": "ws hook claude end", "timeout": 20 }] }]
   }
 }

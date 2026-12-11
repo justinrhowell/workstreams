@@ -4,6 +4,22 @@ All notable changes to ws. Versions follow [semantic versioning](https://semver.
 
 ## Unreleased
 
+### Added
+- **What to do next.** Mark up to three items per workstream `next`; `ws next`, the `ws_next` MCP tool and a list at the top of the board show them across workstreams. They come first in resume prompts and the start note.
+- **Ideas.** `ws item idea` keeps an item without counting it as open work: it leaves the counts, `ws waiting`, resume prompts and the start note. `ws ideas` lists them and search finds them.
+- **Notes on items.** `ws item note <id> <ITEM> "…"` adds a dated line under an item, and `ws item show` prints it whole. The board shows and adds notes too.
+- **`ws go <id>` typed as a message in Claude Code** loads that workstream's resume prompt and files the session under it. Run `ws setup` once to add the hook (`UserPromptSubmit`); any other message passes through untouched.
+- `ws tidy`, and an `expireDays` setting (14; 0 turns it off). See below.
+
+### Changed
+- **Short titles.** An item's text is its title, up to 200 characters. A longer one is cut where a sentence ends and the rest is kept as a note. Items written before are not rewritten; lists show them cut short and say how much more there is.
+- **Shorter tool answers.** `ws_show` lists titles, with `items: ["…"]` for some items whole and `full: true` for everything. `ws_waiting` lists 15 items per person unless `limit` says otherwise.
+- **Old drafts and inbox sessions clear themselves.** A draft nobody reviewed in 14 days lapses: its summary goes into the session's log marked as not reviewed (it never reaches a resume prompt), and nothing it proposed is applied, though search still finds it. Inbox sessions older than that leave the list; `ws inbox --all` shows them.
+- **MCP calls with a near-miss field name work**, for example `workstream` for `id`, `item` for `items` or `text` for a log's `summary`. `ws_show` without an id shows the workstream of the session's folder.
+- `/park` checks every open item for something to close, adds offers nobody took up as ideas, and records progress as notes.
+
+**Upgrading with sync:** marks and notes are indented lines under an item, which older versions keep. Until every machine is updated, a mark you take off can come back when an older one merges.
+
 ### Changed
 - **Prompt requirements are sent with the prompt.** A prompt's target length and requirements are added after its text in every use (`use`, `go`, the MCP tools, the board's Copy) and test run, so the model sees what the output is checked against. Editing still shows the text as written.
 

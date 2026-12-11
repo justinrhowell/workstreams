@@ -18,7 +18,7 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
 function label(h: SearchHit) {
   switch (h.kind) {
     case "workstream": return { text: `Workstream · ${h.state}`, history: false }
-    case "item": return h.state === "closed" ? { text: "Closed item", history: true } : { text: h.waiting ? `Open · waiting on ${h.waiting}` : "Open item", history: false }
+    case "item": return h.state === "closed" ? { text: "Closed item", history: true } : h.mark === "idea" ? { text: "Idea, not open work", history: false } : { text: h.waiting ? `Open · waiting on ${h.waiting}` : "Open item", history: false }
     case "decision": return h.state === "superseded" ? { text: `Superseded${h.superseded_by ? ` by ${h.superseded_by}` : ""}`, history: true } : { text: "Decision", history: false }
     case "log": return { text: `Session ${h.date?.slice(0, 10) || ""}${h.tool ? ` · ${h.tool}` : ""}`, history: false }
     case "inbox": return { text: `Inbox ${h.date?.slice(0, 10) || ""}`, history: false }

@@ -93,6 +93,8 @@ export function planItems(from, prefix, src, dst) {
     if (twin) {
       twin.extra = union(union(twin.extra, s.extra), [fromLine(from, s.id)])
       if (!twin.waiting && s.waiting) twin.waiting = s.waiting
+      // Open work in either place is open work here; marked next in either, it stays next.
+      if (twin.mark === "idea" || (s.mark === "next" && !twin.mark)) twin.mark = s.mark
       if (s.added && (!twin.added || s.added < twin.added)) twin.added = s.added
       map.set(key(s.id), twin.id)
       dupes.push({ from: s.id, into: twin.id, text: s.text })
@@ -573,7 +575,7 @@ export async function moveItem(fromId, itemId, toId, { acrossShares = false } = 
     await store.writeFileAtomic(path.join(into.dir, "open.md"), store.renderOpen({ ...plan.state, notes: dst.notes }, into.title))
     const wasDone = item.done
     item.extra = [...(item.extra || []), `moved: ${toId} ${newId}`]
-    if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}` }
+    if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}`; item.mark = null }
     await store.writeFileAtomic(path.join(from.dir, "open.md"), store.renderOpen(src, from.title))
     return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, status: into.status }
   })

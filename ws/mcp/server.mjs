@@ -13,7 +13,8 @@ import { platformProblem } from "../lib/platform.mjs"
 import { compose } from "../lib/compose.mjs"
 import * as capture from "../lib/capture.mjs"
 import { search, formatResult, KINDS } from "../lib/search.mjs"
-import { waitingItems, ageOf } from "../lib/waiting.mjs"
+import { waitingItems, markedItems, ageOf } from "../lib/waiting.mjs"
+import { fixToolInput } from "../lib/tool-input.mjs"
 import * as summarize from "../lib/summarize.mjs"
 import * as groups from "../lib/groups.mjs"
 import { mergeWorkstream, describeMerge, moveItem } from "../lib/combine.mjs"
@@ -53,20 +54,20 @@ server.registerTool(
       const names = groups.groupsOf(every).filter((g) => g.key).map((g) => g.name)
       // Open items in the workstreams this leaves out would otherwise be out of sight.
       let left = 0
-      if (!all) for (const w of every.filter((w) => group === undefined || groups.groupKey(w.group) === groups.groupKey(group))) left += (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+      if (!all) for (const w of every.filter((w) => group === undefined || groups.groupKey(w.group) === groups.groupKey(group))) left += (await store.readOpen(w.id)).items.filter(store.isLive).length
       if (left) return text(`No active or waiting workstreams${group === undefined ? "" : group.trim() ? ` in group "${group}"` : " without a group"}, but ${left} open item${left === 1 ? "" : "s"} in parked, done or archived ones; all: true shows them.`)
       return text(`No ${all ? "" : "active or waiting "}workstreams${group === undefined ? "" : group.trim() ? ` in group "${group}"` : " without a group"}.${group?.trim() && names.length ? ` Groups: ${names.join(", ")}.` : ""}${all ? "" : " all: true includes parked, done and archived ones."}`)
     }
     const rows = []
     for (const w of list) {
-      const open = (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+      const open = (await store.readOpen(w.id)).items.filter(store.isLive).length
       rows.push(`- ${w.id} [${w.status}]${w.group ? ` (${w.group})` : ""} ${w.title}: ${open} open${w.waiting_on ? `; waiting on ${w.waiting_on}` : ""}${w.cwd ? `; cwd ${store.tildify(w.cwd)}` : ""}`)
     }
     // Open items in workstreams this listing leaves out would otherwise be out of sight.
     if (!all) {
       let n = 0, in_ = 0
       for (const w of every.filter((w) => !list.includes(w) && (group === undefined || groups.groupKey(w.group) === groups.groupKey(group)))) {
-        const open = (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+        const open = (await store.readOpen(w.id)).items.filter(store.isLive).length
         if (open) { n += open; in_++ }
       }
       if (n) rows.push(`(Not listed: ${n} open item${n === 1 ? "" : "s"} in ${in_} parked, done or archived workstream${in_ === 1 ? "" : "s"}; all: true shows them.)`)
@@ -98,53 +99,126 @@ server.registerTool(
   }),
 )
 
+// One item in a list: its title, who it waits on, when it was added, and how much more there is.
+const itemLine = (i) => `- ${i.id} ${store.itemTitle(i)}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${i.added ? ` (added ${i.added})` : ""}${store.itemMore(i) ? ` [${store.itemMore(i)}]` : ""}`
+const itemWhole = (i) => [
+  `${i.id}${i.done ? ` (closed ${i.closed || ""})` : i.mark ? ` (${i.mark})` : ""} ${i.text}`,
+  ...(i.waiting ? [`  waiting on ${i.waiting}`] : []),
+  ...(i.added ? [`  added ${i.added}`] : []),
+  ...store.notesOf(i).map((n) => `  ${n.date} ${n.text}`),
+  ...(i.extra || []).filter((l) => !/^note: \d{4}-/.test(l)).map((l) => `  ${l}`),
+].join("\n")
+const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
+
+// The workstream this session belongs to, for a call that names none: the one it was started
+// for, else the one that holds its folder. Several or none: say which there are.
+async function sessionWorkstream() {
+  const list = await store.listWorkstreams({ logs: false })
+  const m = capture.matchWorkstream(list, process.cwd(), process.env.WS_ID)
+  if (m.link) return m.link
+  const some = [...new Set([...m.candidates, ...m.held])]
+  throw new Error(some.length ? `Which workstream? This folder has ${some.join(", ")}. Pass id.` : "Pass id: this folder belongs to no workstream (ws_list shows them all).")
+}
+
 server.registerTool(
   "ws_show",
   {
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     title: "Show a workstream",
-    description: "Status, brief, open items (with IDs) and the last few session summaries for one workstream.",
-    inputSchema: { id },
+    description: "Status, brief, open items (with IDs), decisions and the last few session summaries for one workstream. Long items are cut to their title: a line ending in [2280 characters, 3 notes] has more, which items: [\"<ID>\"] shows in full; a decision or session ending in … has more under full: true. Read an item in full before rewording it.",
+    inputSchema: {
+      id: id.optional().describe("Workstream id, e.g. acme-site (see ws_list). Omit for the workstream this session's folder belongs to"),
+      items: z.array(z.string()).max(50).optional().describe("Show only these items, whole, with their notes, e.g. [\"BA-3\"]"),
+      full: z.boolean().optional().describe("Nothing cut short: every item, idea and decision whole. Long; use it only when you need all of it"),
+    },
   },
-  safe(async ({ id }) => {
+  safe(async ({ id, items: only, full }) => {
+    id = id || (await sessionWorkstream())
     const w = await store.getWorkstream(id)
     const { items } = await store.readOpen(id)
-    const open = items.filter((i) => !i.done)
+    if (only?.length) {
+      const found = only.map((x) => items.find((i) => i.id.toUpperCase() === String(x).toUpperCase()))
+      const missing = only.filter((_, n) => !found[n])
+      if (missing.length) throw new Error(`${missing.join(", ")} not found in ${id}`)
+      return text(found.map(itemWhole).join("\n\n"))
+    }
+    const line = full ? (i) => `- ${itemWhole(i)}` : itemLine
+    const open = items.filter(store.isLive)
+    const next = open.filter((i) => i.mark === "next"), rest = open.filter((i) => i.mark !== "next")
+    const ideas = items.filter(store.isIdea)
     const closed = items.filter((i) => i.done).slice(-5)
     const decided = (await store.readDecisions(id)).decisions.filter((d) => d.active)
+    const short = (s, n) => (full ? s : cut(s, n))
     return text([
       `${w.title} [${w.status}]${w.waiting_on ? `, waiting on ${w.waiting_on}` : ""}`,
       w.group ? `group: ${w.group}` : null,
       w.cwd ? `cwd: ${store.tildify(w.cwd)}` : null,
       w.brief || null,
-      `Open items:\n${open.map((i) => `- ${i.id} ${i.text}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${i.added ? ` (added ${i.added})` : ""}`).join("\n") || "(none)"}`,
-      decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${d.text}${d.why ? ` (why: ${d.why})` : ""}${d.rejected ? ` (rejected: ${d.rejected})` : ""}`).join("\n")}` : null,
-      closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${i.text} (closed ${i.closed})`).join("\n")}` : null,
-      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.summary.split("\n")[0]}`).join("\n")}` : null,
+      next.length ? `Next (marked by the user):\n${next.map(line).join("\n")}` : null,
+      `Open items:\n${rest.map(line).join("\n") || (next.length ? "(no others)" : "(none)")}`,
+      ideas.length ? `Ideas (${ideas.length}, not agreed to, not open work):\n${(full ? ideas : ideas.slice(0, 5)).map(line).join("\n")}${!full && ideas.length > 5 ? `\n… ${ideas.length - 5} more (ws_next with ideas: true)` : ""}` : null,
+      decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${short(d.text, 240)}${d.why ? ` (why: ${short(d.why, 120)})` : ""}${d.rejected ? ` (rejected: ${short(d.rejected, 80)})` : ""}`).join("\n")}` : null,
+      closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${short(i.text, 120)} (closed ${i.closed})`).join("\n")}` : null,
+      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.unreviewed === true ? "(model summary, not reviewed) " : ""}${short(l.summary.split("\n")[0], 280)}`).join("\n")}` : null,
       `Sources: ${w.sources.map((s) => store.tildify(s.path)).join(", ") || "(none)"}`,
     ].filter(Boolean).join("\n\n"))
   }),
 )
 
 server.registerTool(
+  "ws_next",
+  {
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    title: "List what is next",
+    description:
+      `The items the user marked to do next, across all active and waiting workstreams (at most ${store.NEXT_MAX} each). Start here when the user asks what to work on, what is most important, or what is on for today or this week. When nothing is marked, it says what there is to choose from: suggest a few, and mark them with ws_item_mark once the user agrees. With ideas: true, the ideas kept for later instead.`,
+    inputSchema: {
+      id: id.optional().describe("Only this workstream"),
+      ideas: z.boolean().optional().describe("List the ideas instead of what is next"),
+    },
+  },
+  safe(async ({ id, ideas }) => {
+    const rows = await markedItems(ideas ? "idea" : "next", { ws: id })
+    if (rows.length) {
+      const by = new Map()
+      for (const r of rows) by.set(r.ws, [...(by.get(r.ws) || []), r])
+      return text([...by].map(([w, rs]) => `${w} (${rs[0].wsTitle})\n${rs.map((i) => `- ${i.id} ${i.title}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${i.more ? ` [${i.more}]` : ""}`).join("\n")}`).join("\n\n"))
+    }
+    if (ideas) return text(`No ideas kept${id ? ` in ${id}` : ""}.`)
+    const list = (await store.listWorkstreams()).filter((w) => (id ? w.id === id : ["active", "waiting"].includes(w.status)))
+    const counted = await Promise.all(list.map(async (w) => ({ w, n: (await store.readOpen(w.id)).items.filter(store.isLive).length })))
+    const recent = counted.filter((c) => c.n).sort((a, b) => b.w.lastActivity - a.w.lastActivity)
+    return text([
+      `Nothing is marked next. ${counted.reduce((a, c) => a + c.n, 0)} open items in ${recent.length} workstream${recent.length === 1 ? "" : "s"}.`,
+      recent.length ? `Most recently worked on:\n${recent.slice(0, 8).map((c) => `- ${c.w.id}: ${c.n} open`).join("\n")}` : "",
+      `Look at those with ws_show, suggest up to ${store.NEXT_MAX} items in each that matter most, and mark the ones the user agrees to: ws_item_mark({ id, items, mark: "next" }).`,
+    ].filter(Boolean).join("\n\n"))
+  }),
+)
+
+const WAITING_EACH = 15
+server.registerTool(
   "ws_waiting",
   {
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     title: "List what is waiting on whom",
     description:
-      "Open items that are waiting on someone, across all active and waiting workstreams, grouped by person and oldest first. Use it when the user asks what is waiting on them (me: true), what they are waiting on from someone (who), or what to chase. Each line gives the workstream, the item ID and how long ago it was added.",
+      "Open items that are waiting on someone, across all active and waiting workstreams, grouped by person and oldest first. Use it when the user asks what is waiting on them (me: true), what they are waiting on from someone (who), or what to chase. For what to do next, ws_next is the shorter list. Each line gives the workstream, the item ID, its title and how long ago it was added.",
     inputSchema: {
       who: z.string().max(60).optional().describe("Only this person, by the start of their name, e.g. Dana"),
       me: z.boolean().optional().describe("Only items waiting on the user"),
       all: z.boolean().optional().describe("Include parked workstreams"),
+      limit: z.number().int().min(1).max(500).optional().describe(`Most items to list per person (default ${WAITING_EACH})`),
     },
   },
-  safe(async ({ who, me, all }) => {
+  safe(async ({ who, me, all, limit }) => {
     const groups = await waitingItems({ who, me, all })
     if (!groups.length) return text(me || who ? `Nothing open is waiting on ${who || "the user"}.` : "No open item is waiting on anyone.")
+    const most = limit ?? WAITING_EACH
     return text(groups.map((g) =>
       `${g.name}${g.me ? " (the user)" : ""}: ${g.items.length} open\n` +
-      g.items.map((i) => `- ${i.ws} ${i.id} ${i.text}${i.added ? ` (added ${i.added}, ${ageOf(i.added)})` : ""}`).join("\n")).join("\n\n"))
+      g.items.slice(0, most).map((i) => `- ${i.ws} ${i.id} ${i.title}${i.added ? ` (added ${i.added}, ${ageOf(i.added)})` : ""}`).join("\n") +
+      (g.items.length > most ? `\n… ${g.items.length - most} more (limit: ${Math.min(500, g.items.length)} lists them all)` : "")).join("\n\n"))
   }),
 )
 
@@ -169,16 +243,18 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     title: "Add an open item",
-    description: "Record a new open item (something still to do, or waiting on someone). Returns its stable ID.",
+    description: "Record a new open item: something still to do that the user asked for or agreed to, or that waits on someone. Returns its stable ID. Something you offered or noticed that nobody has agreed to is an idea: pass mark \"idea\", which keeps it without counting it as open work.",
     inputSchema: {
       id,
-      text: z.string().describe("One line: what is open, specific enough to act on later"),
+      text: z.string().describe(`The title: what is open, one sentence under ${store.TITLE_MAX} characters, specific enough to act on later. A longer one is cut, and the rest kept as a note`),
+      note: z.string().optional().describe("Detail worth keeping with it: paths, links, what was tried"),
+      mark: z.enum(store.MARKS).optional().describe("idea: not agreed to yet. next: only when the user said to do it next"),
       waiting: z.string().optional().describe("Who it's waiting on, if anyone: the person's name only (\"Dana\"), or \"user\" for the person you are working for. Say what is awaited in the item text"),
     },
   },
-  safe(async ({ id, text: t, waiting }) => {
-    const i = await store.addItem(id, t, { waiting })
-    return text(`Added ${i.id}: ${i.text}`)
+  safe(async ({ id, text: t, waiting, note, mark }) => {
+    const i = await store.addItem(id, t, { waiting, note, mark })
+    return text(`Added ${i.id}${i.mark ? ` (${i.mark})` : ""}: ${i.text}${store.splitTitle(t).rest ? `\nThe title was over ${store.TITLE_MAX} characters, so it was cut there; the rest is kept as a note.` : ""}`)
   }),
 )
 
@@ -205,12 +281,38 @@ server.registerTool(
   {
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     title: "Edit an open item",
-    description: "Reword an open item or change who it's waiting on (empty string clears it).",
-    inputSchema: { id, item: z.string(), text: z.string().optional(), waiting: z.string().optional() },
+    description: "Record progress on an item (note), reword its title (text), or change who it's waiting on (empty string clears it). Progress goes in a note: the title says what is open and rarely changes.",
+    inputSchema: {
+      id,
+      item: z.string().describe("The item's ID, e.g. BA-3"),
+      note: z.string().optional().describe("What happened, in a sentence or two. Added under the item with today's date; earlier notes stay"),
+      text: z.string().optional().describe(`A new title, under ${store.TITLE_MAX} characters. Only when what is open has changed`),
+      waiting: z.string().optional(),
+    },
   },
-  safe(async ({ id, item, text: t, waiting }) => {
-    const i = await store.editItem(id, item, { text: t, waiting })
-    return text(`Updated ${i.id}: ${i.text}${i.waiting ? ` (waiting on ${i.waiting})` : ""}`)
+  safe(async ({ id, item, text: t, waiting, note }) => {
+    if (!t?.trim() && !note?.trim() && waiting === undefined) throw new Error("Nothing to change: pass note, text or waiting")
+    const i = await store.editItem(id, item, { text: t, waiting, note })
+    return text(`Updated ${i.id}: ${store.itemTitle(i)}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${store.itemMore(i) ? ` [${store.itemMore(i)}]` : ""}`)
+  }),
+)
+
+server.registerTool(
+  "ws_item_mark",
+  {
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    title: "Mark items next or idea",
+    description:
+      `Mark open items next (the few the user wants to do next; at most ${store.NEXT_MAX} in a workstream, listed by ws_next) or idea (kept, but not agreed to and not counted as open work), or take the mark off with none. The user decides what is next: suggest, and mark it once they agree.`,
+    inputSchema: {
+      id,
+      items: z.array(z.string()).min(1).max(50).describe("Item IDs, e.g. [\"BA-3\"]"),
+      mark: z.enum([...store.MARKS, "none"]),
+    },
+  },
+  safe(async ({ id, items, mark }) => {
+    const out = await store.markItems(id, items, mark === "none" ? null : mark)
+    return text(out.map((i) => `${i.id} ${mark === "none" ? "is a plain open item" : `marked ${mark}`}: ${store.itemTitle(i)}`).join("\n"))
   }),
 )
 
@@ -355,11 +457,13 @@ server.registerTool(
     inputSchema: {},
   },
   safe(async () => {
-    const rows = await capture.listInbox()
-    if (!rows.length) return text("Inbox empty.")
+    const rows = await capture.listInbox({ recent: true })
+    const older = (await capture.listInbox()).length - rows.length
+    const left = older ? `\n(${older} older session${older === 1 ? "" : "s"} not listed: ws inbox --all, or ws_find with kinds ["inbox"])` : ""
+    if (!rows.length) return text(`Inbox empty.${left}`)
     return text(rows.map((r, i) =>
       `${i + 1}. ${String(r.ended || "").slice(0, 10)} ${r.tool} "${r.title || "untitled"}" in ${r.cwd}` +
-      (r.suggestions?.length ? ` → ${r.suggestions.join(", ")}` : "")).join("\n"))
+      (r.suggestions?.length ? ` → ${r.suggestions.join(", ")}` : "")).join("\n") + left)
   }),
 )
 
@@ -607,4 +711,13 @@ server.registerTool(
   }),
 )
 
-await server.connect(new StdioServerTransport())
+const transport = new StdioServerTransport()
+await server.connect(transport)
+// Guessed field names are put right before the SDK checks the call against its schema.
+const receive = transport.onmessage
+transport.onmessage = (m, extra) => {
+  if (m?.method === "tools/call" && m.params) {
+    try { m = { ...m, params: { ...m.params, arguments: fixToolInput(m.params.name, m.params.arguments) } } } catch {}
+  }
+  return receive(m, extra)
+}

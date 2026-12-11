@@ -51,8 +51,13 @@ const movedTo = (item) => (item.extra || []).map((l) => l.match(MOVED_RE)).find(
 const fromLine = (from, recId) => `from: ${from.id} ${recId}${lifeOf(from) ? ` (${lifeOf(from)})` : ""}`
 const sameText = (a, b) => store.oneLine(a).toLowerCase() === store.oneLine(b).toLowerCase()
 // Two long items can have the same title and go on differently in their first note (where the
-// rest of a long text goes): those are two tasks.
-const sameStart = (a, b) => { const [x] = store.notesOf(a), [y] = store.notesOf(b); return !x || !y || sameText(x.text, y.text) }
+// rest of a long text goes): those are two tasks. A progress note on a short item is not that,
+// so the note counts only when title and note together would be cut at the same place again.
+const restOf = (i) => {
+  const [n] = store.notesOf(i)
+  return n && [n.text, `${i.text} ${n.text}`, `${i.text}; ${n.text}`].some((t) => { const c = store.splitTitle(t); return c.rest && c.title === i.text }) ? n.text : null
+}
+const sameStart = (a, b) => { const x = restOf(a), y = restOf(b); return !x || !y || sameText(x, y) }
 const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.includes(x))]
 const key = (id) => String(id).toUpperCase()
 // Oldest first, so new IDs are handed out in the order the records were made (the files

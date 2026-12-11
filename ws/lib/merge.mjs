@@ -124,7 +124,7 @@ export function mergeOpenText(baseText, oursText, theirsText) {
   next = Math.max(next, ...records.map((i) => numOf(i.id, "-") + 1))
   // Two machines can each mark items next up to the limit. The lowest IDs keep the mark, so
   // every machine settles on the same ones; the others stay as plain open items.
-  const marked = records.filter((i) => !i.done && i.mark === "next").sort((x, y) => numOf(x.id, "-") - numOf(y.id, "-"))
+  const marked = records.filter((i) => !i.done && i.mark === "next").sort((x, y) => numOf(x.id, "-") - numOf(y.id, "-") || (x.id < y.id ? -1 : 1))
   for (const i of marked.slice(NEXT_MAX)) i.mark = null
   const title = titleOf(oursText, "Open items") || titleOf(theirsText, "Open items") || titleOf(baseText, "Open items")
   // Open items keep ours' order with theirs' new ones after; renderOpen splits open/closed.

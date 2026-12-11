@@ -442,3 +442,32 @@ test("a search hit that only a lapsed draft explains says so, and one unreadable
   assert.equal(store.lapsedSummary({ summary: "", unreviewed_summary: "x" }), "x")
   assert.deepEqual(fixToolInput("ws_next", { workstream: "a" }), { id: "a" })
 })
+
+test("the same short task with different progress notes is still one task", async () => {
+  await store.addItem("acme-site", "Check the footer links", { note: "Copy approved" })
+  const b = await store.addItem("other", "Check the footer links", { note: "Waiting for deployment" })
+  const { moveItem } = await import("../lib/combine.mjs")
+  assert.equal((await moveItem("other", b.id, "acme-site")).joined, true)
+})
+
+test("sync: the same items stay next whichever side merges, also after a prefix change", () => {
+  const base = "# Open items: T\n<!-- next: 3 -->\n\n- [ ] T-1 a\n  mark: next\n- [ ] T-2 b\n  mark: next\n"
+  const side = (id) => `${base}- [ ] ${id} new\n  mark: next\n`.replace("next: 3 ", "next: 4 ")
+  const marked = (x, y) => store.parseOpen(mergeOpenText(base, side(x), side(y)).text).items.filter((i) => i.mark === "next").map((i) => i.id).sort()
+  assert.deepEqual(marked("T-3", "NEW-3"), marked("NEW-3", "T-3"))
+  assert.equal(marked("T-3", "NEW-3").length, 3)
+})
+
+test("a session started with WS_ID and refiled by hand stays there after another `ws go`", async () => {
+  const session = "77777777-0000-4000-8000-000000000003", cwd = path.join(tmp, "other")
+  const said = await capture.promptContext({ prompt: "ws go acme-site", cwd, session_id: session })
+  assert.match(said, /filed by hand \(big\)/)
+  const transcript = path.join(tmp, "hand.jsonl"), at = new Date().toISOString()
+  await fs.writeFile(transcript, [
+    ...[1, 2, 3].map((n) => ({ type: "user", timestamp: at, sessionId: session, cwd, message: { role: "user", content: `Please look at part ${n} of the footer links` } })),
+    { type: "assistant", timestamp: at, sessionId: session, cwd, message: { role: "assistant", content: [{ type: "tool_use", id: "e1", name: "Edit", input: { file_path: path.join(cwd, "a.txt") } }] } },
+  ].map((l) => JSON.stringify(l)).join("\n") + "\n")
+  const r = await capture.captureSession({ tool: "claude", session_id: session, cwd, transcript_path: transcript, reason: "exit", wsId: "other" })
+  assert.equal(r.ws, "big", JSON.stringify(r))
+  assert.ok(!(await store.getWorkstream("other")).logs.some((l) => l.session === session))
+})

@@ -1124,7 +1124,9 @@ export async function promptContext({ prompt, cwd, session_id }) {
   // archived workstream.
   const put = await filedByHand(session_id)
   const elsewhere = put.backFrom ? "the inbox" : put.ws && put.ws !== id ? put.ws : null
-  if (w.status !== "archived" && !elsewhere) await recordStart(session_id, id, { named: true })
+  // The filing by hand is recorded too, so it also stands when WS_ID started the session.
+  if (put.ws) await recordStart(session_id, put.ws, { named: true })
+  else if (w.status !== "archived" || elsewhere) await recordStart(session_id, id, { named: true })
   const filed = elsewhere ? `This session was filed by hand (${elsewhere}) and stays there; the user can move it with \`ws refile\`.`
     : w.status === "archived" ? `The session is not filed under it while it is archived: tell the user, who can bring it back with \`ws unarchive ${id}\`.`
       : "This session is now filed under it."

@@ -637,6 +637,6 @@ test("two machines lapse the same draft and still sync: only the one that ran th
   assert.match(b.okWs("tidy"), /0 drafts/)
   assert.match(a.okWs("tidy"), /1 draft /)
   a.okWs("sync"); b.okWs("sync")
-  assert.match(await b.read(logRel), /unreviewed: true[\s\S]*Moved the host/)
+  assert.match(await b.read(logRel), /unreviewed_summary: Moved the host[\s\S]*\(auto\)/)
   assert.ok(!existsSync(path.join(b.root, dir, "d.md")))
 })

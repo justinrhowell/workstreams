@@ -164,7 +164,7 @@ const ago = (ms) => {
 
 async function counts() {
   const broken = []
-  const [inbox, props, queue, failed] = await Promise.all([capture.listInbox({ broken }), summarize.listProposals(undefined, { broken }), summarize.listQueue(), summarize.listFailed()])
+  const [inbox, props, queue, failed] = await Promise.all([capture.listInbox({ broken, recent: true }), summarize.listProposals(undefined, { broken }), summarize.listQueue(), summarize.listFailed()])
   reportBroken(broken)
   const bits = [inbox.length && `${inbox.length} in inbox (ws inbox)`, props.length && `${props.length} to review (ws review)`, queue.length && `${queue.length} queued`,
     failed.length && `${failed.length} summaries failed (ws summarize --requeue)`].filter(Boolean)
@@ -292,7 +292,7 @@ async function cmdShow(id) {
   }
   if (w.logs.length) {
     console.log(`\n${bold("Recent sessions")}`)
-    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.unreviewed === true ? dim("(model summary, not reviewed) ") : ""}${l.summary.split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
+    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.unreviewed_summary ? dim("(model summary, not reviewed) ") : ""}${String(l.unreviewed_summary || l.summary).split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
   }
 }
 

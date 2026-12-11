@@ -182,8 +182,7 @@ export async function compose(id, { tool, inline = false } = {}) {
   }
 
   // Prefer the newest session with a real summary; mention unsummarized ones after it.
-  // A summary kept from an expired draft was never reviewed: it counts as no notes here.
-  const isAuto = (l) => l.unreviewed === true || /^\(auto\)/.test(l.summary || "")
+  const isAuto = (l) => /^\(auto\)/.test(l.summary || "")
   const lastIdx = ws.logs.findLastIndex((l) => l.summary && !isAuto(l))
   const since = ws.logs.slice(lastIdx + 1).filter(isAuto)
   if (lastIdx >= 0) {
@@ -198,7 +197,7 @@ export async function compose(id, { tool, inline = false } = {}) {
     parts.push(`Sessions since then with no notes (check their changes):\n` +
       since.slice(-3).map((l) =>
         `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""} "${l.title || "untitled"}"` +
-          (l.unreviewed === true ? " (an unreviewed model summary is in its log)" : drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
+          (l.unreviewed_summary ? " (an unreviewed model summary is in its log)" : drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
       ).join("\n"))
   }
 

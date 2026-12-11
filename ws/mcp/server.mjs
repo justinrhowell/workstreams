@@ -159,7 +159,7 @@ server.registerTool(
       ideas.length ? `Ideas (${ideas.length}, not agreed to, not open work):\n${(full ? ideas : ideas.slice(0, 5)).map(line).join("\n")}${!full && ideas.length > 5 ? `\n… ${ideas.length - 5} more (ws_next with ideas: true)` : ""}` : null,
       decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${short(d.text, 240)}${d.why ? ` (why: ${short(d.why, 120)})` : ""}${d.rejected ? ` (rejected: ${short(d.rejected, 80)})` : ""}`).join("\n")}` : null,
       closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${short(i.text, 120)} (closed ${i.closed})`).join("\n")}` : null,
-      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.unreviewed === true ? "(model summary, not reviewed) " : ""}${short(l.summary.split("\n")[0], 280)}`).join("\n")}` : null,
+      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.unreviewed_summary ? "(model summary, not reviewed) " : ""}${short(String(l.unreviewed_summary || l.summary).split("\n")[0], 280)}`).join("\n")}` : null,
       `Sources: ${w.sources.map((s) => store.tildify(s.path)).join(", ") || "(none)"}`,
     ].filter(Boolean).join("\n\n"))
   }),

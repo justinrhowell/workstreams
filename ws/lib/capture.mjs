@@ -624,7 +624,7 @@ async function linkSession(link, meta, session_id, t) {
     // guess, nor turn a person's filing into WS_ID's.
     const filedBy = ["ws_id", ...HAND_FILED].includes(data.filed_by) ? { filed_by: data.filed_by } : {}
     await writeLogFile(existing.file, { ...data, ...meta, ...filedBy, started: data.started || meta.started, ended: laterOf(data.ended, meta.ended), files_touched: files }, content)
-    return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") && data.unreviewed !== true }
+    return { action: "updated", ws: link, file: existing.file, notes: !/^hook$/.test(data.source || "") }
   }
   const file = await store.appendLog(link, { ...meta, source: "hook", summary: `(auto) ${t.title || "untitled session"}` })
   return { action: "linked", ws: link, file, notes: false }
@@ -762,9 +762,6 @@ export async function relinkInbox({ dryRun = false } = {}) {
 // open items, so nothing in it can be applied. What it held is returned, for the caller to show.
 // Item IDs its log lists as closed or added stay in the workstream they belong to.
 
-// A summary kept from a lapsed draft was read by nobody, and was written against the items of
-// the workstream the session is leaving: it counts as the placeholder it replaced.
-const asHookLeftIt = (l) => (l.unreviewed === true ? { ...l, source: "hook", summary: `(auto) ${l.title || "untitled session"}` } : l)
 const isPlaceholder = (text) => /^\(auto\)/.test(String(text || "").trim())
 const LOG_META = ["session", "tool", "cwd", "title", "started", "ended", "user_turns", "tool_calls", "files_touched", "transcript", "end_reason", "host"]
 // `filed_by` values that mean a person chose the workstream (the others: ws_id, note, folder).
@@ -851,8 +848,7 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
   const list = await store.listWorkstreams({ logs: false })
   // What the session's entries are. Judged again under the locks: a note can be adopted, or a
   // model summary accepted, while a refile waits for them.
-  const facts = (entries) => {
-    const logs = entries.map(asHookLeftIt)
+  const facts = (logs) => {
     const entry = logs.at(-1) // the newest is the session's entry; older ones are notes it wrote earlier
     // An entry nobody wrote (the hook's placeholder, or a model summary accepted from a draft)
     // gives way to the session's own note in <to>; a log with someone's notes moves as it is.
@@ -929,17 +925,16 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
       else {
         // A refile that stopped after copying some logs and before removing the originals left
         // the session in both: run again (with --from), each log already copied is not copied twice.
-        const keyOf = (e) => { const l = asHookLeftIt(e); return `${l.ended || ""}|${l.source || ""}|${String(l.summary || "").trim()}` }
+        const keyOf = (l) => `${l.ended || ""}|${l.source || ""}|${String(l.summary || "").trim()}`
         const copied = new Map((await store.listLogs(dest.id)).filter((l) => l.session === session && l.refiled_from === src.id).map((l) => [keyOf(l), l.file]))
         const taken = new Set(await fs.readdir(destLogDir))
         for (const l of now) {
           if (copied.has(keyOf(l))) { file = copied.get(keyOf(l)); continue }
-          let { data, content } = parseMd(store.normalizeEol(await fs.readFile(l.file, "utf-8")))
-          if (data.unreviewed === true) {
-            const { unreviewed, draft_expired, summary_model, ...rest } = data
-            data = { ...rest, source: "hook" }
-            content = asHookLeftIt({ ...l }).summary
-          }
+          const { data, content } = parseMd(store.normalizeEol(await fs.readFile(l.file, "utf-8")))
+          // What a lapsed draft left was written against <from>'s items.
+          if (data.unreviewed_summary) delete data.summary_model
+          delete data.unreviewed_summary
+          delete data.draft_expired
           const ext = ".md", base = path.basename(l.file, ext)
           let name = `${base}${ext}`
           for (let n = 2; taken.has(name); n++) name = `${base}-${n}${ext}`

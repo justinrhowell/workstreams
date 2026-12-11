@@ -255,7 +255,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
                       {l.day} · {l.tool || "?"}{l.title ? ` · ${l.title}` : ""}
                       {l.closed.length ? ` · closed ${l.closed.join(", ")}` : ""}
                       {l.added.length ? ` · added ${l.added.join(", ")}` : ""}
-                      {/model/.test(l.source) ? ` · model summary (${l.unreviewed ? "not reviewed" : "reviewed"})` : ""}
+                      {l.unreviewed ? " · model summary (not reviewed)" : /model/.test(l.source) ? " · model summary (reviewed)" : ""}
                     </div>
                     <p className={/^\(auto\)/.test(l.summary) ? "text-muted-foreground italic" : ""}>
                       {/^\(auto\)/.test(l.summary) ? "No notes from this session." : l.summary}

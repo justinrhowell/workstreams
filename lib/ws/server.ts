@@ -40,7 +40,7 @@ export async function boardData() {
       if (["active", "waiting"].includes(w.status)) {
         for (const i of open) if (i.mark === "next") next.push({ ws: w.id, wsTitle: w.title, group: groupName.get(w.id) || "", id: i.id, title: store.itemTitle(i), waiting: i.waiting })
       }
-      const lastReal = [...w.logs].reverse().find((l: any) => l.summary && l.unreviewed !== true && !/^\(auto\)/.test(l.summary))
+      const lastReal = [...w.logs].reverse().find((l: any) => l.summary && !/^\(auto\)/.test(l.summary))
       return {
         id: w.id as string,
         title: w.title as string,
@@ -102,7 +102,7 @@ export async function detailData(id: string) {
     decisions,
     closed: items.filter((i) => i.done).slice(-10).reverse().map(itemView),
     logs: ([...w.logs] as any[]).reverse().slice(0, 25).map((l) => ({
-      day: day(l.ended), tool: l.tool || "", title: l.title || "", summary: String(l.summary || ""), source: l.source || "", unreviewed: l.unreviewed === true,
+      day: day(l.ended), tool: l.tool || "", title: l.title || "", summary: String(l.unreviewed_summary || l.summary || ""), source: l.source || "", unreviewed: !!l.unreviewed_summary,
       session: (l.session || "") as string, closed: (l.closed || []) as string[], added: (l.added || []) as string[], files: (l.files_touched || []).length as number,
     })),
     proposals: proposals.map(proposalView),

@@ -999,9 +999,9 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
         }
         const { data, content } = parseMd(store.normalizeEol(text))
         // Never replace a summary someone wrote; only fill an "(auto)" placeholder.
-        if (content.trim() && !/^\(auto\)/.test(content.trim()) && data.unreviewed !== true) { applied.skipped.push("summary: session already has notes"); return }
-        delete data.unreviewed // this one was: a person accepted it
-        if (!/\+model$/.test(data.source || "")) data.source = `${data.source || "hook"}+model`
+        if (content.trim() && !/^\(auto\)/.test(content.trim())) { applied.skipped.push("summary: session already has notes"); return }
+        delete data.unreviewed_summary // a lapsed draft's; this one a person accepted
+        data.source = `${data.source || "hook"}+model`
         if (p.model) data.summary_model = String(p.model) // YAML can't hold undefined
         if (applied.closed.length) data.closed = applied.closed
         if (applied.added.length) data.added = applied.added
@@ -1013,9 +1013,11 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
 }
 
 // Drafts nobody looked at within `days` lapse, so the queue holds only what is recent:
-// - the summary goes into the session's log when the session has no notes of its own, marked
-//   `unreviewed` (it never reaches a resume prompt; `ws show` says what it is). Not for an
-//   off-topic draft, whose summary was written against the wrong workstream;
+// - the summary is kept in the session's log when the session has no notes of its own, as the
+//   field `unreviewed_summary`. The log's text stays the "(auto)" placeholder, which every
+//   version of ws takes for no notes, so the wording can't reach a resume prompt on a machine
+//   that runs an older one either. Not for an off-topic draft, whose summary was written
+//   against the wrong workstream;
 // - what it proposed is never applied. It is listed in the log (`draft_expired`), where
 //   `ws find` finds it.
 // What is written depends on the draft alone, so two machines doing this at once write the
@@ -1041,7 +1043,7 @@ export async function expireDrafts({ days, dryRun = false, now = Date.now() } = 
         if (proposalFingerprint({ ...cur.data, summary: cur.content.trim() }) !== proposalFingerprint(p)) return // drafted again meanwhile
         await store.withLock(path.join(path.dirname(log), ".capture"), async () => {
           const { data, content } = parseMd(store.normalizeEol(await fs.readFile(log, "utf-8")))
-          const keep = !p.off_topic && p.summary && (!content.trim() || data.unreviewed === true || /^\(auto\)/.test(content.trim()))
+          const keep = !p.off_topic && p.summary && (!content.trim() || /^\(auto\)/.test(content.trim()))
           const left = {
             close: [...(p.close || []), ...(p.unverified || [])].map((c) => c.id),
             add: (p.add || []).map((a) => a.text), decide: (p.decide || []).map((d) => d.text),
@@ -1051,12 +1053,11 @@ export async function expireDrafts({ days, dryRun = false, now = Date.now() } = 
           row.left = left
           if (dryRun) return
           if (keep) {
-            if (!/\+model$/.test(data.source || "")) data.source = `${data.source || "hook"}+model`
+            data.unreviewed_summary = p.summary
             if (p.model) data.summary_model = String(p.model)
-            data.unreviewed = true
           }
           if (Object.keys(left).length) data.draft_expired = left
-          await store.writeFileAtomic(log, store.stringifyMd(`\n${(keep ? p.summary : content).trim()}\n`, data))
+          await store.writeFileAtomic(log, store.stringifyMd(`\n${content.trim()}\n`, data))
         })
         if (!dryRun) { await fs.rm(file, { force: true }); store.touched(file) }
         out.push(row)

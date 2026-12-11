@@ -84,7 +84,7 @@ async function records({ ws, kinds }) {
     if (want("log")) {
       for (const l of w.logs) {
         out.push({ ...base, kind: "log", id: path.basename(l.file, ".md"), state: "logged", session: l.session || null, tool: l.tool || "",
-          main: join(l.title, l.summary), body: join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added, l.draft_expired?.add, l.draft_expired?.decide), date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
+          main: join(l.title, l.summary), body: join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added, l.unreviewed_summary, l.draft_expired?.add, l.draft_expired?.decide), date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
       }
     }
   }

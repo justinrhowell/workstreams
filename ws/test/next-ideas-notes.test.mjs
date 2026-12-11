@@ -345,6 +345,7 @@ test("a lapsed summary gives way: to a newer lapsed draft, and when the session 
   assert.equal((await find("marks")).unreviewed_summary, "Second guess.")
   const r = ws(["refile", session, "acme-site"])
   assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /lapsed draft left was dropped: Second guess/)
   const moved = await find("acme-site")
   assert.match(moved.summary, /^\(auto\)/)
   assert.deepEqual([moved.unreviewed_summary, moved.source, moved.summary_model], [undefined, "hook", undefined])
@@ -361,7 +362,7 @@ test("moves and merges keep to three next items", async () => {
     await store.createWorkstream(id, { title: id, cwd: path.join(tmp, "m"), prefix: id === "full" ? "FU" : "MO" })
     for (const n of [1, 2, 3]) await store.addItem(id, `${id} task ${n}`, { mark: "next" })
   }
-  await moveItem("more", "MO-1", "full")
+  assert.equal((await moveItem("more", "MO-1", "full")).unmarked, true)
   assert.equal((await store.readOpen("full")).items.filter((i) => i.mark === "next").length, 3)
   const plan = planItems(await store.getWorkstream("more"), "FU", await store.readOpen("more"), await store.readOpen("full"))
   assert.equal(plan.state.items.filter((i) => !i.done && i.mark === "next").length, 3)
@@ -371,4 +372,22 @@ test("an item ID is never added as a new item, and edit refuses a mark it would 
   assert.equal(fixToolInput("ws_item_add", { id: "a", item: "AW-2", note: "n" }).text, undefined)
   const r = ws(["item", "edit", "marks", "MK-4", "--next"])
   assert.ok(r.code === 1 && /ws item next marks MK-4/.test(r.out), r.out)
+})
+
+test("notes written after a draft lapsed are what is shown", async () => {
+  const session = "66666666-0000-4000-8000-000000000001"
+  const d = await draft("big", session, { summary: "Guessed wombat." })
+  await summarize.expireDrafts({ days: 14 })
+  assert.match(ws(["show", "big"]).out, /not reviewed\).*wombat/)
+  await fs.writeFile(d.logFile, (await fs.readFile(d.logFile, "utf-8")).replace("(auto) no notes", "What I really did."))
+  const out = ws(["show", "big"]).out
+  assert.match(out, /What I really did/)
+  assert.doesNotMatch(out, /wombat/)
+})
+
+test("a refile after a typed `ws go` is the later word when the session resumes", async () => {
+  const cwd = path.join(tmp, "other"), session = "77777777-0000-4000-8000-000000000003" // filed under acme-site above
+  await capture.promptContext({ prompt: "ws go acme-site", cwd, session_id: session })
+  assert.equal(ws(["refile", session, "big"]).code, 0)
+  assert.doesNotMatch(await capture.startContext({ cwd, session_id: session }), /acme-site/)
 })

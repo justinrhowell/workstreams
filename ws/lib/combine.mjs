@@ -72,7 +72,7 @@ export function planItems(from, prefix, src, dst) {
   const items = dst.items.map((i) => ({ ...i, extra: [...(i.extra || [])] }))
   const here = claimed(items, from)
   let next = dst.next
-  const map = new Map(), moved = [], dupes = [], updated = [], alike = []
+  const map = new Map(), moved = [], dupes = [], updated = [], alike = [], unmarked = []
   // A workstream has only so many items marked next; one that arrives when they are taken
   // comes in as a plain open item.
   const full = () => items.filter((i) => !i.done && i.mark === "next").length >= store.NEXT_MAX
@@ -109,10 +109,11 @@ export function planItems(from, prefix, src, dst) {
     const like = !s.done && dst.items.find((i) => !i.done && summarize.alike(i.text, s.text))
     if (like) alike.push({ from: s.id, id, like: like.id, text: s.text, likeText: like.text })
     items.push({ ...s, id, mark: s.mark === "next" && full() ? null : s.mark, extra: [...(s.extra || []), fromLine(from, s.id)] })
+    if (s.mark === "next" && items.at(-1).mark !== "next") unmarked.push(id)
     map.set(key(s.id), id)
     moved.push({ from: s.id, id, done: s.done, text: s.text })
   }
-  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated, alike }
+  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated, alike, unmarked }
 }
 
 export function planDecisions(from, prefix, src, dst) {
@@ -315,6 +316,7 @@ export async function planMerge(fromId, intoId, { acrossShares = false } = {}) {
   const settings = foldSettings(data, into.brief, from, new Date().toISOString(), skipSources)
 
   const warnings = []
+  if (items.unmarked.length) warnings.push(`${intoId} can have ${store.NEXT_MAX} items marked next, so ${items.unmarked.join(", ")} come${items.unmarked.length === 1 ? "s" : ""} in as plain open work.`)
   const openMoving = items.moved.filter((i) => !i.done).length
   if (openMoving && !["active", "waiting"].includes(into.status)) warnings.push(`${intoId} is ${into.status}: the ${openMoving} open item${openMoving === 1 ? "" : "s"} moving into it won't show in ws ls or ws waiting until it is active again (ws set ${intoId} status=active).`)
   // Where a session started in <from>'s folder is filed once <from> is gone. When <into>'s
@@ -580,7 +582,7 @@ export async function moveItem(fromId, itemId, toId, { acrossShares = false } = 
     item.extra = [...(item.extra || []), `moved: ${toId} ${newId}`]
     if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}`; item.mark = null }
     await store.writeFileAtomic(path.join(from.dir, "open.md"), store.renderOpen(src, from.title))
-    return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, status: into.status }
+    return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, unmarked: plan.unmarked.length > 0, status: into.status }
   })
   for (const id of [fromId, toId]) { try { await store.syncMirror(id) } catch {} } // best effort, as after any item change
   return result

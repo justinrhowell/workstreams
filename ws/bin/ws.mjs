@@ -292,7 +292,7 @@ async function cmdShow(id) {
   }
   if (w.logs.length) {
     console.log(`\n${bold("Recent sessions")}`)
-    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${l.unreviewed_summary ? dim("(model summary, not reviewed) ") : ""}${String(l.unreviewed_summary || l.summary).split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
+    for (const l of w.logs.slice(-5)) console.log(`  ${String(l.ended || "").slice(0, 10)} ${dim((l.tool || "").padEnd(6))} ${store.lapsedSummary(l) ? dim("(model summary, not reviewed) ") : ""}${String(store.lapsedSummary(l) || l.summary).split("\n")[0]}${l.session ? dim(`  ${store.sessionTag(l.session)}`) : ""}`)
   }
 }
 
@@ -584,6 +584,7 @@ async function cmdItem(sub, id, rest) {
 function describeMove(r) {
   return [
     r.joined ? `${r.from.id} is the same as ${r.to.id}, already open in ${r.to.ws}: kept once there, and closed in ${r.from.ws} as moved.` : `Moved ${r.from.id} to ${r.to.ws} as ${r.to.id}: ${r.text}`,
+    r.unmarked ? `It was marked next; ${r.to.ws} already has ${store.NEXT_MAX} of those, so it is a plain open item there.` : "",
     r.alike ? `It looks like ${r.alike.like}, already open there (${r.alike.likeText}). Both stay open: if they are one task, close one.` : "",
     !r.done && !["active", "waiting"].includes(r.status) ? `${r.to.ws} is ${r.status}, so the item won't show in ws ls or ws waiting until it is active again.` : "",
   ].filter(Boolean).join("\n")
@@ -790,8 +791,8 @@ async function cmdInbox(sub, a, b, rest) {
   } else die(`unknown: ws inbox ${sub}`)
 }
 
-const draftLines = (d, dry) => [
-  `  its draft against that workstream's items ${dry ? "would be" : "was"} dropped: ${d.summary.split("\n")[0]}`,
+const draftLines = (d, dry, what = "its draft against that workstream's items") => [
+  `  ${what} ${dry ? "would be" : "was"} dropped: ${d.summary.split("\n")[0]}`,
   ...d.add.map((a) => `    follow-up it proposed: ${a}`),
   ...(d.close.length ? [`    closes it proposed there (not applied): ${d.close.join(", ")}`] : []),
   ...d.decide.map((x) => `    decision it proposed: ${x}`),
@@ -802,7 +803,7 @@ function describeRefile(r, dry) {
   const how = r.action === "inbox" ? "  back in the inbox (ws inbox)"
     : r.action === "adopted" ? `  its own note there becomes its entry${r.file ? `: ${store.tildify(r.file)}` : ""}`
     : `  its log moves over${r.file && !dry ? `: ${store.tildify(r.file)}` : ""}${r.queued ? "; a summary is queued against that workstream" : ""}`
-  return [head, how, ...(r.queueError ? [`  a new summary could not be queued (${r.queueError}): ws summarize ${r.to} --session ${r.session} queues one`] : []), ...(r.draft ? draftLines(r.draft, dry) : []), ...(r.listed.length ? [`  its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws item move moves one)`] : [])].join("\n")
+  return [head, how, ...(r.queueError ? [`  a new summary could not be queued (${r.queueError}): ws summarize ${r.to} --session ${r.session} queues one`] : []), ...(r.draft ? draftLines(r.draft, dry) : []), ...(r.lapsed ? draftLines(r.lapsed, dry, "what its lapsed draft left") : []), ...(r.listed.length ? [`  its log lists ${r.listed.join(", ")}: those items stay in ${r.from} (ws item move moves one)`] : [])].join("\n")
 }
 
 async function cmdRefile(session, to) {

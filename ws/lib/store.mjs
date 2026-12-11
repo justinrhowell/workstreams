@@ -1167,6 +1167,10 @@ export async function listLogs(id) {
   return logs.sort((a, b) => String(a.ended || "").localeCompare(String(b.ended || "")) || a.mtimeMs - b.mtimeMs)
 }
 
+// The model summary a lapsed draft left in a log, for as long as the log has no real notes:
+// whatever someone writes there since counts instead.
+export const lapsedSummary = (l) => (l.unreviewed_summary && /^\(auto\)/.test(String(l.summary || "").trim()) ? String(l.unreviewed_summary) : "")
+
 export async function appendLog(id, entry) {
   const ws = await getWorkstream(id)
   const now = new Date()

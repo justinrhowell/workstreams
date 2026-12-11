@@ -858,6 +858,9 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
       listed: [...new Set(logs.flatMap((l) => [...(Array.isArray(l.closed) ? l.closed : []), ...(Array.isArray(l.added) ? l.added : [])]))],
       // Entries with text someone wrote or accepted. An inbox row keeps a title and no notes.
       notes: logs.filter((l) => !(/^hook$/.test(l.source || "") && isPlaceholder(l.summary))).length,
+      // What a lapsed draft left in the entry doesn't move with it, so the report shows it.
+      lapsed: entry.unreviewed_summary || entry.draft_expired
+        ? { summary: String(entry.unreviewed_summary || "(no summary)"), add: [], close: [], decide: [], ...(entry.draft_expired || {}) } : null,
     }
   }
   const noInbox = (f) => new Error(`This session has notes in ${src.id}, and an inbox row keeps none: they would be lost. Refile it to the workstream it belongs to instead (ws refile ${tag} <id>).`)
@@ -887,7 +890,7 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
   if (dryRun) {
     await sameDraft()
     const note = await ownNote()
-    return { ...out, action: toInbox ? "inbox" : note ? "adopted" : "moved", file: note, draft: await readDraft(), queued: !toInbox && !note && f.placeholder && !!f.meta.transcript }
+    return { ...out, action: toInbox ? "inbox" : note ? "adopted" : "moved", file: note, draft: await readDraft(), lapsed: f.lapsed, queued: !toInbox && !note && f.placeholder && !!f.meta.transcript }
   }
 
   // What would refuse the move is checked before anything is taken away (and again under the locks).
@@ -970,8 +973,11 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
   if (result.action === "moved" && f.placeholder) {
     try { await queueSummary({ ws: dest.id, session, tool: f.meta.tool, transcript: f.meta.transcript, log: result.file }, { strict: true }); queued = !!(f.meta.transcript && (await summarize.llmConfig())) } catch (e) { queueError = e.message }
   }
+  // Filed by hand after a typed `ws go`: the hand filing is the later word, also in the note
+  // the session gets when it is resumed.
+  if ((await startRecord(session))?.named) await fs.rm(startedFile(session), { force: true }).catch(() => {})
   for (const id of [src.id, dest?.id]) if (id) { try { await store.syncMirror(id) } catch {} }
-  return { ...out, title: f.meta.title || "", listed: f.listed, ...result, draft, queued, ...(queueError ? { queueError } : {}) }
+  return { ...out, title: f.meta.title || "", listed: f.listed, lapsed: f.lapsed, ...result, draft, queued, ...(queueError ? { queueError } : {}) }
 }
 
 // Sessions filed by their folder although every note they logged names one other workstream

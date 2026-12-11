@@ -415,7 +415,7 @@ async function checkHttp(res, what) {
 // What is left to do can be in an item's notes as well as its title: the model sees both.
 function itemForModel(i) {
   const notes = store.notesOf(i).map((n) => `${n.date} ${n.text}`).join(" / ")
-  return `${i.id} ${i.mark === "idea" ? "(an idea, not agreed to) " : ""}${i.text}${notes ? ` [notes: ${notes.length > 600 ? `${notes.slice(0, 600)}…` : notes}]` : ""}`
+  return `${i.id} ${i.mark === "idea" ? "(an idea, not agreed to) " : ""}${i.text}${notes ? ` [notes: ${notes.length > 2400 ? `${notes.slice(0, 1200)} … ${notes.slice(-1200)}` : notes}]` : ""}`
 }
 export async function callModel(cfg, ws, openItems, digest, decided = []) {
   const model = await chooseModel(cfg)
@@ -1052,6 +1052,8 @@ export async function expireDrafts({ days, dryRun = false, now = Date.now() } = 
           row.kept = !!keep
           row.left = left
           if (dryRun) return
+          if (!content.trim() || /^\(auto\)/.test(content.trim())) { delete data.unreviewed_summary; delete data.summary_model } // an earlier draft's
+          delete data.draft_expired
           if (keep) {
             data.unreviewed_summary = p.summary
             if (p.model) data.summary_model = String(p.model)

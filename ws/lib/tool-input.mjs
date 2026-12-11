@@ -45,7 +45,7 @@ export function fixToolInput(name, input) {
     if (Array.isArray(list) && list.length === 1) { a.item = list[0]; delete a.items }
   }
   // An item's ID is never the text of a new one: that call meant another tool, so let it fail.
-  const newItemId = name === "ws_item_add" && isText(a.item) && ITEM_ID.test(a.item)
+  const newItemId = name === "ws_item_add" && [a.item, a.title].some((v) => isText(v) && idList(v).every((x) => typeof x === "string" && ITEM_ID.test(x.toUpperCase())))
   if (!newItemId) for (const [to, names] of Object.entries(OTHER_NAMES[name] || {})) take(to, names)
   if (name === "ws_decide" && isText(a.rejected)) a.rejected = [a.rejected]
   if (isText(a.tool) && /^(claude|codex|gemini)[- _](code|cli)$/i.test(a.tool)) a.tool = a.tool.toLowerCase().split(/[- _]/)[0]

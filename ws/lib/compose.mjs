@@ -4,7 +4,7 @@ import { promises as fs, existsSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 
-import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd, isProcedureName, PROC_DIR, isLive, itemTitle, itemMore } from "./store.mjs"
+import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd, isProcedureName, PROC_DIR, isLive, itemTitle, itemMore, lapsedSummary } from "./store.mjs"
 import { listProposals } from "./summarize.mjs"
 
 // The command line that starts each tool with the prompt as its first message, or resumes
@@ -197,7 +197,7 @@ export async function compose(id, { tool, inline = false } = {}) {
     parts.push(`Sessions since then with no notes (check their changes):\n` +
       since.slice(-3).map((l) =>
         `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""} "${l.title || "untitled"}"` +
-          (l.unreviewed_summary ? " (an unreviewed model summary is in its log)" : drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
+          (lapsedSummary(l) ? " (an unreviewed model summary is in its log)" : drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
       ).join("\n"))
   }
 

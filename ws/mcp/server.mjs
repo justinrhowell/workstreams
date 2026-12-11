@@ -159,7 +159,7 @@ server.registerTool(
       ideas.length ? `Ideas (${ideas.length}, not agreed to, not open work):\n${(full ? ideas : ideas.slice(0, 5)).map(line).join("\n")}${!full && ideas.length > 5 ? `\n… ${ideas.length - 5} more (ws_next with ideas: true)` : ""}` : null,
       decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${short(d.text, 240)}${d.why ? ` (why: ${short(d.why, 120)})` : ""}${d.rejected ? ` (rejected: ${short(d.rejected, 80)})` : ""}`).join("\n")}` : null,
       closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${short(i.text, 120)} (closed ${i.closed})`).join("\n")}` : null,
-      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${l.unreviewed_summary ? "(model summary, not reviewed) " : ""}${short(String(l.unreviewed_summary || l.summary).split("\n")[0], 280)}`).join("\n")}` : null,
+      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${store.lapsedSummary(l) ? "(model summary, not reviewed) " : ""}${short(String(store.lapsedSummary(l) || l.summary).split("\n")[0], 280)}`).join("\n")}` : null,
       `Sources: ${w.sources.map((s) => store.tildify(s.path)).join(", ") || "(none)"}`,
     ].filter(Boolean).join("\n\n"))
   }),
@@ -333,6 +333,7 @@ server.registerTool(
     const r = await moveItem(id, item, to)
     return text([
       r.joined ? `${r.from.id} is the same as ${r.to.id}, already open in ${r.to.ws}: kept once there, and closed in ${r.from.ws} as moved.` : `Moved ${r.from.id} to ${r.to.ws} as ${r.to.id}: ${r.text}`,
+      r.unmarked ? `It was marked next; ${r.to.ws} already has ${store.NEXT_MAX} of those, so it is a plain open item there.` : "",
       r.alike ? `It looks like ${r.alike.like}, already open there (${r.alike.likeText}). Both stay open; tell the user, who can close one if they are one task.` : "",
       !r.done && !["active", "waiting"].includes(r.status) ? `${r.to.ws} is ${r.status}, so the item won't show in ws_list or ws_waiting until it is active again.` : "",
     ].filter(Boolean).join("\n"))

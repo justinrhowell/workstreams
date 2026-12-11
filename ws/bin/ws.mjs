@@ -553,6 +553,7 @@ async function cmdItem(sub, id, rest) {
       console.log(`Closed ${i.id}: ${i.text}`)
     }
   } else if (sub === "edit") {
+    if (opt.next || opt.idea) die(`To mark an item: ws item ${opt.next ? "next" : "idea"} ${id} ${rest[0] || "<ITEM>"}`)
     const i = await store.editItem(id, need(rest[0], "<ITEM>"), { text: opt.text, waiting: opt.waiting, note: opt.note })
     console.log(`Updated ${i.id}: ${i.text}${i.waiting ? ` @${i.waiting}` : ""}`)
   } else if (sub === "note") {
@@ -785,7 +786,7 @@ async function cmdInbox(sub, a, b, rest) {
     console.log(moved.length ? dim(`${moved.length} of ${every.length} inbox row(s)${opt["dry-run"] ? " would move; run without --dry-run to file them" : " filed"}.`) : "No inbox row logged its notes to exactly one workstream.")
   } else if (sub === "clear") {
     for (const r of rows) await capture.ignoreInbox(r)
-    console.log(`Cleared ${rows.length}.`)
+    console.log(`Cleared ${rows.length}.${every.length > rows.length ? ` ${every.length - rows.length} older not listed, not cleared: ws inbox clear --all` : ""}`)
   } else die(`unknown: ws inbox ${sub}`)
 }
 

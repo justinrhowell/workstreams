@@ -73,6 +73,9 @@ export function planItems(from, prefix, src, dst) {
   const here = claimed(items, from)
   let next = dst.next
   const map = new Map(), moved = [], dupes = [], updated = [], alike = []
+  // A workstream has only so many items marked next; one that arrives when they are taken
+  // comes in as a plain open item.
+  const full = () => items.filter((i) => !i.done && i.mark === "next").length >= store.NEXT_MAX
   for (const s of byNumber(src.items)) {
     const was = here.get(key(s.id))
     if (was) {
@@ -94,7 +97,7 @@ export function planItems(from, prefix, src, dst) {
       twin.extra = union(union(twin.extra, s.extra), [fromLine(from, s.id)])
       if (!twin.waiting && s.waiting) twin.waiting = s.waiting
       // Open work in either place is open work here; marked next in either, it stays next.
-      if (twin.mark === "idea" || (s.mark === "next" && !twin.mark)) twin.mark = s.mark
+      if (twin.mark === "idea" || (s.mark === "next" && !twin.mark)) twin.mark = s.mark === "next" && full() ? null : s.mark
       if (s.added && (!twin.added || s.added < twin.added)) twin.added = s.added
       map.set(key(s.id), twin.id)
       dupes.push({ from: s.id, into: twin.id, text: s.text })
@@ -105,7 +108,7 @@ export function planItems(from, prefix, src, dst) {
     // (only a person can tell), and the preview says so.
     const like = !s.done && dst.items.find((i) => !i.done && summarize.alike(i.text, s.text))
     if (like) alike.push({ from: s.id, id, like: like.id, text: s.text, likeText: like.text })
-    items.push({ ...s, id, extra: [...(s.extra || []), fromLine(from, s.id)] })
+    items.push({ ...s, id, mark: s.mark === "next" && full() ? null : s.mark, extra: [...(s.extra || []), fromLine(from, s.id)] })
     map.set(key(s.id), id)
     moved.push({ from: s.id, id, done: s.done, text: s.text })
   }

@@ -312,3 +312,62 @@ test("MCP: ws_show is short, items and full give the rest; next, mark, notes", a
   assert.match((await call("ws_waiting", { who: "Lee" })).text, /Lee: 20 open[\s\S]*… 5 more/)
   assert.doesNotMatch((await call("ws_waiting", { who: "Lee", limit: 20 })).text, /more/)
 })
+
+// ------------------------------------------------------------------ from the review
+test("resuming after a typed `ws go` announces that workstream, not the folder's", async () => {
+  const cwd = path.join(tmp, "other"), session = "ffffffff-0000-4000-8000-000000000001"
+  await capture.promptContext({ prompt: "ws go acme-site", cwd, session_id: session })
+  assert.match(await capture.startContext({ cwd, session_id: session }), /pointed at \(ws go\) workstream "acme-site"/)
+  assert.match(await capture.startContext({ cwd, session_id: "ffffffff-0000-4000-8000-000000000002" }), /belongs to workstream "other"/)
+})
+
+test("a session whose ws_log used a guessed name for the id is filed by it", async () => {
+  const session = "77777777-0000-4000-8000-000000000003"
+  const transcript = path.join(tmp, "g.jsonl")
+  await fs.writeFile(transcript, [
+    { type: "user", timestamp: "2099-01-01T10:00:00Z", entrypoint: "cli", message: { content: "fix it" } },
+    { type: "assistant", timestamp: "2099-01-01T10:01:00Z", message: { content: [{ type: "tool_use", name: "mcp__ws__ws_log", input: { workstream: "acme-site", text: "Fixed." } }] } },
+    { type: "user", timestamp: "2099-01-01T10:02:00Z", message: { content: "ok" } },
+    { type: "user", timestamp: "2099-01-01T10:03:00Z", message: { content: "good" } },
+  ].map((r) => JSON.stringify(r)).join("\n"))
+  hook({ cwd: path.join(tmp, "other"), session_id: session, transcript_path: transcript, reason: "exit" }, "end")
+  assert.ok((await store.listLogs("acme-site")).some((l) => l.session === session))
+})
+
+test("a lapsed summary gives way: to a newer lapsed draft, and when the session is refiled", async () => {
+  const session = "99999999-0000-4000-8000-000000000001"
+  const d = await draft("marks", session, { summary: "First guess." })
+  await summarize.expireDrafts({ days: 14 })
+  await fs.writeFile(d.file, store.stringifyMd("\nSecond guess.\n", { ws: "marks", session, tool: "claude", log: path.basename(d.logFile), model: "m", created: "2026-01-02T00:00:00.000Z", close: [], add: [], unverified: [], decide: [] }))
+  await summarize.expireDrafts({ days: 14 })
+  const find = async (id) => (await store.listLogs(id)).find((l) => l.session === session)
+  assert.equal((await find("marks")).summary, "Second guess.")
+  const r = ws(["refile", session, "acme-site"])
+  assert.equal(r.code, 0, r.out)
+  const moved = await find("acme-site")
+  assert.match(moved.summary, /^\(auto\)/)
+  assert.deepEqual([moved.unreviewed, moved.source, moved.summary_model], [undefined, "hook", undefined])
+  const s2 = "88888888-0000-4000-8000-000000000002"
+  await draft("marks", s2)
+  await summarize.expireDrafts({ days: 14 })
+  const r2 = ws(["refile", s2, "inbox"])
+  assert.equal(r2.code, 0, r2.out)
+})
+
+test("moves and merges keep to three next items", async () => {
+  const { moveItem, planItems } = await import("../lib/combine.mjs")
+  for (const id of ["full", "more"]) {
+    await store.createWorkstream(id, { title: id, cwd: path.join(tmp, "m"), prefix: id === "full" ? "FU" : "MO" })
+    for (const n of [1, 2, 3]) await store.addItem(id, `${id} task ${n}`, { mark: "next" })
+  }
+  await moveItem("more", "MO-1", "full")
+  assert.equal((await store.readOpen("full")).items.filter((i) => i.mark === "next").length, 3)
+  const plan = planItems(await store.getWorkstream("more"), "FU", await store.readOpen("more"), await store.readOpen("full"))
+  assert.equal(plan.state.items.filter((i) => !i.done && i.mark === "next").length, 3)
+})
+
+test("an item ID is never added as a new item, and edit refuses a mark it would ignore", () => {
+  assert.equal(fixToolInput("ws_item_add", { id: "a", item: "AW-2", note: "n" }).text, undefined)
+  const r = ws(["item", "edit", "marks", "MK-4", "--next"])
+  assert.ok(r.code === 1 && /ws item next marks MK-4/.test(r.out), r.out)
+})

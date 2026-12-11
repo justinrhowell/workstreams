@@ -412,11 +412,16 @@ async function checkHttp(res, what) {
   throw new Error(msg)
 }
 
+// What is left to do can be in an item's notes as well as its title: the model sees both.
+function itemForModel(i) {
+  const notes = store.notesOf(i).map((n) => `${n.date} ${n.text}`).join(" / ")
+  return `${i.id} ${i.mark === "idea" ? "(an idea, not agreed to) " : ""}${i.text}${notes ? ` [notes: ${notes.length > 600 ? `${notes.slice(0, 600)}…` : notes}]` : ""}`
+}
 export async function callModel(cfg, ws, openItems, digest, decided = []) {
   const model = await chooseModel(cfg)
   const user = [
     `WORKSTREAM: ${ws.title} (${ws.id})`,
-    `OPEN ITEMS:\n${openItems.map((i) => `${i.id} ${i.text}`).join("\n") || "(none)"}`,
+    `OPEN ITEMS:\n${openItems.map(itemForModel).join("\n") || "(none)"}`,
     `DECIDED:\n${decided.map((d) => `${d.id} ${d.text}`).join("\n") || "(none)"}`,
     `SESSION DIGEST:\n${digest}`,
   ].join("\n\n")
@@ -1036,7 +1041,7 @@ export async function expireDrafts({ days, dryRun = false, now = Date.now() } = 
         if (proposalFingerprint({ ...cur.data, summary: cur.content.trim() }) !== proposalFingerprint(p)) return // drafted again meanwhile
         await store.withLock(path.join(path.dirname(log), ".capture"), async () => {
           const { data, content } = parseMd(store.normalizeEol(await fs.readFile(log, "utf-8")))
-          const keep = !p.off_topic && p.summary && (!content.trim() || /^\(auto\)/.test(content.trim()))
+          const keep = !p.off_topic && p.summary && (!content.trim() || data.unreviewed === true || /^\(auto\)/.test(content.trim()))
           const left = {
             close: [...(p.close || []), ...(p.unverified || [])].map((c) => c.id),
             add: (p.add || []).map((a) => a.text), decide: (p.decide || []).map((d) => d.text),

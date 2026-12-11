@@ -10,6 +10,7 @@ import * as store from "./store.mjs"
 const { parseMd } = store
 import * as summarize from "./summarize.mjs"
 import { compose } from "./compose.mjs"
+import { fixToolInput } from "./tool-input.mjs"
 import { loadConfig } from "./config.mjs"
 import { resolveTranscript, lineBatches } from "./transcript.mjs"
 
@@ -128,8 +129,8 @@ export function codexCommands(input) {
   return [...text.matchAll(JS_CMD_RE)].map((m) => unquoteJs(m[1]))
 }
 const argId = (v) => {
-  if (v && typeof v === "object") return v.id
-  try { return JSON.parse(String(v ?? "")).id } catch { return undefined }
+  if (v && typeof v === "object") return fixToolInput("ws_log", v).id
+  try { return fixToolInput("ws_log", JSON.parse(String(v ?? ""))).id } catch { return undefined }
 }
 
 function parseClaude(d, info) {
@@ -148,7 +149,7 @@ function parseClaude(d, info) {
       if (c.type !== "tool_use") continue
       info.toolCalls++
       if (/^mcp__ws__ws_(item_|log|set_status)/.test(c.name)) info.wsCalls.push(c.name)
-      if (c.name === "mcp__ws__ws_log") { info.logCalls.push(JSON.stringify(c.input || {})); logTarget(info, c.input?.id) }
+      if (c.name === "mcp__ws__ws_log") { info.logCalls.push(JSON.stringify(c.input || {})); logTarget(info, fixToolInput("ws_log", c.input)?.id) }
       if (c.name === "Bash" && /\bws log\b/.test(c.input?.command || "")) { info.logCalls.push(c.input.command); cliLogTargets(info, c.input.command) }
       const fp = c.input?.file_path || c.input?.notebook_path
       if (fp && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(c.name)) info.files.add(fp)
@@ -200,7 +201,7 @@ function parseGemini(text, info) {
       const args = tc.args && typeof tc.args === "object" ? tc.args : {}
       const ws = wsToolName(tc.name)
       if (ws && /^ws_(item_|log|set_status)/.test(ws)) info.wsCalls.push(ws)
-      if (ws === "ws_log") { info.logCalls.push(JSON.stringify(args)); logTarget(info, args.id) }
+      if (ws === "ws_log") { info.logCalls.push(JSON.stringify(args)); logTarget(info, fixToolInput("ws_log", args).id) }
       if ((tc.name === "write_file" || tc.name === "replace") && typeof args.file_path === "string") info.files.add(args.file_path)
       if (tc.name === "run_shell_command" && typeof args.command === "string") {
         shellWrites(args.command, info.files)
@@ -488,8 +489,8 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // Started for a workstream (WS_ID) that was merged into another since: it means that one.
   // `ws go <id>` typed in the session counts the same, and is the later word of the two.
   const rec = await startRecord(session_id)
-  const typed = rec?.named ? store.mergedInto(list, rec.ws) || rec.ws : null
-  if (typed && list.some((w) => w.id === typed && w.status !== "archived")) wsId = typed
+  const typed = await typedWorkstream(list, session_id)
+  if (typed) wsId = typed
   else if (wsId) wsId = store.mergedInto(list, wsId) || wsId
   // A session whose own workstream was merged away follows it, ahead of the folder: with that
   // workstream gone, a workstream whose folder contains its folder would claim the session.
@@ -761,6 +762,9 @@ export async function relinkInbox({ dryRun = false } = {}) {
 // open items, so nothing in it can be applied. What it held is returned, for the caller to show.
 // Item IDs its log lists as closed or added stay in the workstream they belong to.
 
+// A summary kept from a lapsed draft was read by nobody, and was written against the items of
+// the workstream the session is leaving: it counts as the placeholder it replaced.
+const asHookLeftIt = (l) => (l.unreviewed === true ? { ...l, source: "hook", summary: `(auto) ${l.title || "untitled session"}` } : l)
 const isPlaceholder = (text) => /^\(auto\)/.test(String(text || "").trim())
 const LOG_META = ["session", "tool", "cwd", "title", "started", "ended", "user_turns", "tool_calls", "files_touched", "transcript", "end_reason", "host"]
 // `filed_by` values that mean a person chose the workstream (the others: ws_id, note, folder).
@@ -847,7 +851,8 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
   const list = await store.listWorkstreams({ logs: false })
   // What the session's entries are. Judged again under the locks: a note can be adopted, or a
   // model summary accepted, while a refile waits for them.
-  const facts = (logs) => {
+  const facts = (entries) => {
+    const logs = entries.map(asHookLeftIt)
     const entry = logs.at(-1) // the newest is the session's entry; older ones are notes it wrote earlier
     // An entry nobody wrote (the hook's placeholder, or a model summary accepted from a draft)
     // gives way to the session's own note in <to>; a log with someone's notes moves as it is.
@@ -924,12 +929,17 @@ export async function refileSession(session, to, { from, dryRun = false, acrossS
       else {
         // A refile that stopped after copying some logs and before removing the originals left
         // the session in both: run again (with --from), each log already copied is not copied twice.
-        const keyOf = (l) => `${l.ended || ""}|${l.source || ""}|${String(l.summary || "").trim()}`
+        const keyOf = (e) => { const l = asHookLeftIt(e); return `${l.ended || ""}|${l.source || ""}|${String(l.summary || "").trim()}` }
         const copied = new Map((await store.listLogs(dest.id)).filter((l) => l.session === session && l.refiled_from === src.id).map((l) => [keyOf(l), l.file]))
         const taken = new Set(await fs.readdir(destLogDir))
         for (const l of now) {
           if (copied.has(keyOf(l))) { file = copied.get(keyOf(l)); continue }
-          const { data, content } = parseMd(store.normalizeEol(await fs.readFile(l.file, "utf-8")))
+          let { data, content } = parseMd(store.normalizeEol(await fs.readFile(l.file, "utf-8")))
+          if (data.unreviewed === true) {
+            const { unreviewed, draft_expired, summary_model, ...rest } = data
+            data = { ...rest, source: "hook" }
+            content = asHookLeftIt({ ...l }).summary
+          }
           const ext = ".md", base = path.basename(l.file, ext)
           let name = `${base}${ext}`
           for (let n = 2; taken.has(name); n++) name = `${base}-${n}${ext}`
@@ -1038,7 +1048,10 @@ async function pendingDrafts(wsId) {
 
 async function startContextInner({ cwd, wsId, session_id }) {
   const list = await store.listWorkstreams({ logs: false })
-  const { link, candidates, held } = matchWorkstream(list, cwd || process.cwd(), wsId)
+  // A resumed session in which the person typed `ws go <id>` is that workstream's, as it is
+  // when the session is filed.
+  const typed = await typedWorkstream(list, session_id)
+  const { link, candidates, held } = matchWorkstream(list, cwd || process.cwd(), typed || wsId)
   if (link) {
     await recordStart(session_id, link)
     const w = list.find((x) => x.id === link)
@@ -1052,7 +1065,7 @@ async function startContextInner({ cwd, wsId, session_id }) {
     // model's and stays out of the note until a person has accepted it.
     const drafts = await pendingDrafts(link)
     return [
-      `[ws] This folder belongs to workstream "${w.id}" (${w.title})${w.waiting_on ? `, waiting on ${w.waiting_on}` : ""}.`,
+      `[ws] ${typed ? "This session was pointed at (ws go)" : "This folder belongs to"} workstream "${w.id}" (${w.title})${w.waiting_on ? `, waiting on ${w.waiting_on}` : ""}.`,
       open.length ? `Open items (${open.length}):\n${shown.join("\n")}${open.length > 8 ? "\n  …" : ""}` : "No open items.",
       ...(decided.length ? [`Decided (${decided.length}):\n${dshown.join("\n")}${decided.length > 5 ? "\n  …" : ""}`] : []),
       ...(drafts ? [`${drafts} drafted session ${drafts === 1 ? "summary waits" : "summaries wait"} for the user's review (ws review, the board, or ws_review when the user asks). Unreviewed drafts are not part of the state above.`] : []),
@@ -1074,6 +1087,11 @@ async function startContextInner({ cwd, wsId, session_id }) {
 // workstream up. The hook sees every message, so anything but exactly that is let through
 // without a word. Claude Code cuts a hook's context off at 10,000 characters: a longer prompt
 // is fetched by the agent instead.
+async function typedWorkstream(list, session) {
+  const rec = await startRecord(session)
+  const id = rec?.named ? store.mergedInto(list, rec.ws) || rec.ws : null
+  return id && list.some((w) => w.id === id && w.status !== "archived") ? id : null
+}
 const GO_RE = /^\s*\/?ws\s+go\s+([a-z0-9][a-z0-9-]*)\s*$/i
 const HOOK_CHARS = 9_000
 export async function promptContext({ prompt, cwd, session_id }) {

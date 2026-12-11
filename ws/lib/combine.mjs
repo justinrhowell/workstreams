@@ -50,13 +50,11 @@ const MOVED_RE = new RegExp(`^moved: (${store.ID_RE.source.slice(1, -1)}) (${REC
 const movedTo = (item) => (item.extra || []).map((l) => l.match(MOVED_RE)).find(Boolean) || null
 const fromLine = (from, recId) => `from: ${from.id} ${recId}${lifeOf(from) ? ` (${lifeOf(from)})` : ""}`
 const sameText = (a, b) => store.oneLine(a).toLowerCase() === store.oneLine(b).toLowerCase()
-// Two long items can have the same title and go on differently in their first note (where the
+// Two long items can have the same title and go on differently in a note (where the
 // rest of a long text goes): those are two tasks. A progress note on a short item is not that,
 // so the note counts only when title and note together would be cut at the same place again.
-const restOf = (i) => {
-  const [n] = store.notesOf(i)
-  return n && [n.text, `${i.text} ${n.text}`, `${i.text}; ${n.text}`].some((t) => { const c = store.splitTitle(t); return c.rest && c.title === i.text }) ? n.text : null
-}
+const restOf = (i) => store.notesOf(i).map((n) => n.text).find((note) =>
+  [note, `${i.text} ${note}`, `${i.text}; ${note}`].some((t) => { const c = store.splitTitle(t); return c.rest && c.title === i.text })) || null
 const sameStart = (a, b) => { const x = restOf(a), y = restOf(b); return !x || !y || sameText(x, y) }
 const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.includes(x))]
 const key = (id) => String(id).toUpperCase()

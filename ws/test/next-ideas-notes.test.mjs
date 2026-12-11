@@ -417,7 +417,8 @@ test("a resumed session keeps its typed workstream past the monthly sweep", asyn
 test("long items that only start alike stay two tasks when moved", async () => {
   const start = "Publish the pricing page after the last check of the copy and figures. ".repeat(2).trim()
   await store.addItem("acme-site", `${start} ${"Then tell the wholesale customers about it by mail. ".repeat(3)}`)
-  const b = await store.addItem("other", `${start} ${"Then remove the old shop pages and their redirects. ".repeat(3)}`)
+  const b = await store.addItem("other", "Pricing", { note: "Started" }) // the long text comes later, after a note
+  await store.editItem("other", b.id, { text: `${start} ${"Then remove the old shop pages and their redirects. ".repeat(3)}` })
   const { moveItem } = await import("../lib/combine.mjs")
   assert.equal((await moveItem("other", b.id, "acme-site")).joined, false)
 })

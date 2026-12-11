@@ -54,7 +54,9 @@ set it up, and it needs nothing but git and an SSH-reachable (or local) git remo
   reason as before a merge. If two machines move items to the same workstream before syncing,
   one new ID is renumbered; the item's `from:` line still names where it came from, while the
   old line's pointer keeps the first number.
-- **Mixed versions.** Update every synced machine to 0.7 together. A machine still on 0.6
+- **Mixed versions.** Update every synced machine together. A machine still on 0.7 keeps next and
+  idea marks and item notes without reading them, but a mark you take off can come back when it
+  merges. A machine still on 0.6
   keeps the new lines and fields without reading them, and until it is updated, don't run
   `ws merge` on it between two workstreams an item was moved between: it reads the closed line
   the move left behind as "closed since" and closes the moved item.

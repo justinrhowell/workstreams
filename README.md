@@ -46,6 +46,9 @@ ws find hosting --current   # leave out closed items, superseded decisions and f
 To see who everything is waiting on, across workstreams:
 
 ```bash
+ws next                     # the items marked next, across workstreams
+ws item next site ST-3      # mark one (up to 3 per workstream); `idea` keeps it without counting it
+ws item note site ST-3 "Copy approved"   # progress, dated, under the item
 ws waiting --me             # what is waiting on you, oldest first
 ws waiting Lee              # what you are waiting on from Lee
 ws waiting                  # everyone, grouped by person
@@ -128,7 +131,7 @@ A local web view of every workstream: columns by status, staleness, the inbox, s
 |---|---|---|
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `ls`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `groups`, `merge`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
 | Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
-| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act`, `ws_library_find`, `ws_library_get`, `ws_library_save`, `ws_library_rate` |
+| MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_next`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act`, `ws_library_find`, `ws_library_get`, `ws_library_save`, `ws_library_rate` |
 | Prompt library | `ws/lib/library.mjs` | Saved prompts with versions, approved releases, includes, requirement checks, test runs and ratings in a SQLite database on this machine: `ws library`, `ws_library_find`/`_get`/`_save`/`_rate`, the board's Library tab |
 | `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |
 | Summarizer | `ws/lib/summarize.mjs` | Optional. Drafts notes for sessions that ended without any, using an OpenAI-compatible chat model (self-hosted, or hosted with `llm.model` and an API key). Nothing applies until you accept it. It also says when a session doesn't look like the workstream's work: `ws review` labels that draft, and `ws review move <n> <id>` refiles the session |

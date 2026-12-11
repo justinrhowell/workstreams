@@ -101,7 +101,7 @@ export async function groupSummary(list, { all = false } = {}) {
     let open = 0
     for (const w of g.workstreams) {
       counts[w.status] = (counts[w.status] || 0) + 1
-      if (["active", "waiting"].includes(w.status)) open += (await store.readOpen(w.id)).items.filter((i) => !i.done).length
+      if (["active", "waiting"].includes(w.status)) open += (await store.readOpen(w.id)).items.filter(store.isLive).length
     }
     rows.push({ name: g.name, total: g.workstreams.length, counts, open, lastActivity: Math.max(...g.workstreams.map((w) => w.lastActivity)), ids: g.workstreams.map((w) => w.id) })
   }

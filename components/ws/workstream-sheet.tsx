@@ -11,7 +11,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
-import { api, itemAge, ago, type Detail } from "./api"
+import { api, itemAge, ago, type Detail, type ItemView } from "./api"
 import { ProposalCard } from "./review-list"
 import { LoadError, errorText } from "./load-error"
 
@@ -188,19 +188,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
             <section>
               <h3 className="mb-2 text-sm font-medium">Open items <span className="text-muted-foreground">{d.open.length}</span></h3>
               <ul className="divide-y rounded-md border">
-                {d.open.map((i) => (
-                  <li key={i.id} className="flex items-start gap-3 p-2 text-sm">
-                    <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground">{i.id}</span>
-                    <span className="flex-1">
-                      {i.text}
-                      {i.waiting && <span className="ml-1 text-xs text-muted-foreground">· waiting on {i.waiting}</span>}
-                      {i.added && <span className="ml-1 text-xs text-muted-foreground" title={`added ${i.added}`}>· {itemAge(i.added)}</span>}
-                    </span>
-                    <Button size="sm" variant="ghost" disabled={busy} aria-label={`Close item ${i.id}: ${i.text}`} onClick={() => act({ action: "close", item: i.id }, `Closed ${i.id}`)}>
-                      Close
-                    </Button>
-                  </li>
-                ))}
+                {d.open.map((i) => <ItemRow key={i.id} i={i} busy={busy} act={act} />)}
                 {!d.open.length && <li className="p-2 text-sm text-muted-foreground">Nothing open.</li>}
               </ul>
               <form
@@ -215,6 +203,14 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
                 <Input className="w-36" value={newWaiting} onChange={(e) => setNewWaiting(e.target.value)} placeholder="waiting on" aria-label="Waiting on" />
                 <Button type="submit" size="sm" variant="outline" disabled={busy || !newItem.trim()}>Add</Button>
               </form>
+              {d.ideas.length > 0 && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-sm text-muted-foreground hover:text-foreground">Ideas {d.ideas.length} <span className="text-xs">(not counted as open)</span></summary>
+                  <ul className="mt-2 divide-y rounded-md border">
+                    {d.ideas.map((i) => <ItemRow key={i.id} i={i} busy={busy} act={act} />)}
+                  </ul>
+                </details>
+              )}
             </section>
 
             {d.decisions.length > 0 && (
@@ -259,7 +255,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
                       {l.day} · {l.tool || "?"}{l.title ? ` · ${l.title}` : ""}
                       {l.closed.length ? ` · closed ${l.closed.join(", ")}` : ""}
                       {l.added.length ? ` · added ${l.added.join(", ")}` : ""}
-                      {/model/.test(l.source) ? " · model summary (reviewed)" : ""}
+                      {l.unreviewed ? " · model summary (not reviewed)" : /model/.test(l.source) ? " · model summary (reviewed)" : ""}
                     </div>
                     <p className={/^\(auto\)/.test(l.summary) ? "text-muted-foreground italic" : ""}>
                       {/^\(auto\)/.test(l.summary) ? "No notes from this session." : l.summary}
@@ -278,7 +274,7 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
               <section>
                 <h3 className="mb-2 text-sm font-medium">Recently closed</h3>
                 <ul className="space-y-1 text-xs text-muted-foreground">
-                  {d.closed.map((i) => <li key={i.id}><span className="font-mono">{i.id}</span> {i.text}{i.closed ? ` (${i.closed})` : ""}</li>)}
+                  {d.closed.map((i) => <li key={i.id}><span className="font-mono">{i.id}</span> {i.title}{i.closed ? ` (${i.closed})` : ""}</li>)}
                 </ul>
               </section>
             )}
@@ -313,5 +309,57 @@ export function WorkstreamSheet({ id, groups = [], onClose, onCloseFocus, onChan
         )}
       </SheetContent>
     </Sheet>
+  )
+}
+
+// One open item or idea: its title, then its whole text and notes when there is more to read.
+function ItemRow({ i, busy, act }: { i: ItemView; busy: boolean; act: (body: Record<string, unknown>, done?: string) => Promise<boolean> }) {
+  const [note, setNote] = useState("")
+  const cut = i.title !== i.text
+  const more = [cut ? "full text" : "", i.notes.length ? `${i.notes.length} note${i.notes.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
+  const mark = (to: "next" | "idea" | null, done: string) => act({ action: "mark", item: i.id, mark: to }, done)
+  const SMALL = "h-7 px-2 text-xs font-normal"
+  return (
+    <li className="p-2 text-sm">
+      <div className="flex items-start gap-3">
+        <span className="w-12 shrink-0 pt-0.5 font-mono text-xs text-muted-foreground">{i.id}</span>
+        <span className="min-w-0 flex-1 break-words">
+          {i.mark === "next" && <span className="mr-1.5 rounded-full border border-foreground/40 px-1.5 text-xs font-medium">Next</span>}
+          {i.title}
+          {i.waiting && <span className="ml-1 text-xs text-muted-foreground">· waiting on {i.waiting}</span>}
+          {i.added && <span className="ml-1 text-xs text-muted-foreground" title={`added ${i.added}`}>· {itemAge(i.added)}</span>}
+        </span>
+        <Button size="sm" variant="ghost" className={SMALL} disabled={busy} aria-label={`Close item ${i.id}: ${i.title}`} onClick={() => act({ action: "close", item: i.id }, `Closed ${i.id}`)}>Close</Button>
+      </div>
+      <details className="ml-[3.75rem] mt-0.5 text-xs">
+        <summary className="cursor-pointer text-muted-foreground hover:text-foreground" aria-label={`More on ${i.id}${more ? `: ${more}` : ""}`}>{more || "More"}</summary>
+        <div className="mt-1.5 space-y-2 pb-1">
+          {cut && <p className="break-words">{i.text}</p>}
+          {i.notes.length > 0 && (
+            <ul className="space-y-1">
+              {i.notes.map((n, k) => <li key={k} className="break-words"><span className="mr-1.5 tabular-nums text-muted-foreground">{n.date}</span>{n.text}</li>)}
+            </ul>
+          )}
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (note.trim()) act({ action: "edit", item: i.id, note: note.trim() }, "Note added").then((ok) => { if (ok) setNote((now) => (now === note ? "" : now)) }) // keep what was typed meanwhile
+            }}
+          >
+            <Input className="h-7 text-xs" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" aria-label={`Add a note to ${i.id}`} />
+            <Button type="submit" size="sm" variant="outline" className={SMALL} disabled={busy || !note.trim()}>Add</Button>
+          </form>
+          <div className="flex gap-1">
+            {i.mark === "next"
+              ? <Button size="sm" variant="outline" className={SMALL} disabled={busy} onClick={() => mark(null, `${i.id} is no longer next`)}>Not next</Button>
+              : <Button size="sm" variant="outline" className={SMALL} disabled={busy} onClick={() => mark("next", `${i.id} marked next`)}>Mark next</Button>}
+            {i.mark === "idea"
+              ? <Button size="sm" variant="outline" className={SMALL} disabled={busy} onClick={() => mark(null, `${i.id} is open work`)}>Make it open work</Button>
+              : <Button size="sm" variant="outline" className={SMALL} disabled={busy} onClick={() => mark("idea", `${i.id} kept as an idea`)}>Keep as an idea</Button>}
+          </div>
+        </div>
+      </details>
+    </li>
   )
 }

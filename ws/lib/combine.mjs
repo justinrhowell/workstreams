@@ -50,6 +50,12 @@ const MOVED_RE = new RegExp(`^moved: (${store.ID_RE.source.slice(1, -1)}) (${REC
 const movedTo = (item) => (item.extra || []).map((l) => l.match(MOVED_RE)).find(Boolean) || null
 const fromLine = (from, recId) => `from: ${from.id} ${recId}${lifeOf(from) ? ` (${lifeOf(from)})` : ""}`
 const sameText = (a, b) => store.oneLine(a).toLowerCase() === store.oneLine(b).toLowerCase()
+// Two long items can have the same title and go on differently in a note (where the
+// rest of a long text goes): those are two tasks. A progress note on a short item is not that,
+// so the note counts only when title and note together would be cut at the same place again.
+const restOf = (i) => store.notesOf(i).map((n) => n.text).find((note) =>
+  [note, `${i.text} ${note}`, `${i.text}; ${note}`].some((t) => { const c = store.splitTitle(t); return c.rest && c.title === i.text })) || null
+const sameStart = (a, b) => { const x = restOf(a), y = restOf(b); return !x || !y || sameText(x, y) }
 const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.includes(x))]
 const key = (id) => String(id).toUpperCase()
 // Oldest first, so new IDs are handed out in the order the records were made (the files
@@ -72,7 +78,10 @@ export function planItems(from, prefix, src, dst) {
   const items = dst.items.map((i) => ({ ...i, extra: [...(i.extra || [])] }))
   const here = claimed(items, from)
   let next = dst.next
-  const map = new Map(), moved = [], dupes = [], updated = [], alike = []
+  const map = new Map(), moved = [], dupes = [], updated = [], alike = [], unmarked = []
+  // A workstream has only so many items marked next; one that arrives when they are taken
+  // comes in as a plain open item.
+  const full = () => items.filter((i) => !i.done && i.mark === "next").length >= store.NEXT_MAX
   for (const s of byNumber(src.items)) {
     const was = here.get(key(s.id))
     if (was) {
@@ -89,10 +98,14 @@ export function planItems(from, prefix, src, dst) {
       map.set(key(s.id), was.id)
       continue
     }
-    const twin = !s.done && items.find((i) => !i.done && sameText(i.text, s.text))
+    const twin = !s.done && items.find((i) => !i.done && sameText(i.text, s.text) && sameStart(i, s))
     if (twin) {
       twin.extra = union(union(twin.extra, s.extra), [fromLine(from, s.id)])
       if (!twin.waiting && s.waiting) twin.waiting = s.waiting
+      // Open work in either place is open work here; marked next in either, it stays next.
+      const wanted = s.mark === "next" && twin.mark !== "next"
+      if (twin.mark === "idea" || (s.mark === "next" && !twin.mark)) twin.mark = s.mark === "next" && full() ? null : s.mark
+      if (wanted && twin.mark !== "next") unmarked.push(twin.id)
       if (s.added && (!twin.added || s.added < twin.added)) twin.added = s.added
       map.set(key(s.id), twin.id)
       dupes.push({ from: s.id, into: twin.id, text: s.text })
@@ -103,11 +116,12 @@ export function planItems(from, prefix, src, dst) {
     // (only a person can tell), and the preview says so.
     const like = !s.done && dst.items.find((i) => !i.done && summarize.alike(i.text, s.text))
     if (like) alike.push({ from: s.id, id, like: like.id, text: s.text, likeText: like.text })
-    items.push({ ...s, id, extra: [...(s.extra || []), fromLine(from, s.id)] })
+    items.push({ ...s, id, mark: s.mark === "next" && full() ? null : s.mark, extra: [...(s.extra || []), fromLine(from, s.id)] })
+    if (s.mark === "next" && items.at(-1).mark !== "next") unmarked.push(id)
     map.set(key(s.id), id)
     moved.push({ from: s.id, id, done: s.done, text: s.text })
   }
-  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated, alike }
+  return { state: { next, items, notes: union(dst.notes, src.notes) }, map, moved, dupes, updated, alike, unmarked }
 }
 
 export function planDecisions(from, prefix, src, dst) {
@@ -310,6 +324,7 @@ export async function planMerge(fromId, intoId, { acrossShares = false } = {}) {
   const settings = foldSettings(data, into.brief, from, new Date().toISOString(), skipSources)
 
   const warnings = []
+  if (items.unmarked.length) warnings.push(`${intoId} can have ${store.NEXT_MAX} items marked next, so ${items.unmarked.join(", ")} come${items.unmarked.length === 1 ? "s" : ""} in as plain open work.`)
   const openMoving = items.moved.filter((i) => !i.done).length
   if (openMoving && !["active", "waiting"].includes(into.status)) warnings.push(`${intoId} is ${into.status}: the ${openMoving} open item${openMoving === 1 ? "" : "s"} moving into it won't show in ws ls or ws waiting until it is active again (ws set ${intoId} status=active).`)
   // Where a session started in <from>'s folder is filed once <from> is gone. When <into>'s
@@ -573,9 +588,9 @@ export async function moveItem(fromId, itemId, toId, { acrossShares = false } = 
     await store.writeFileAtomic(path.join(into.dir, "open.md"), store.renderOpen({ ...plan.state, notes: dst.notes }, into.title))
     const wasDone = item.done
     item.extra = [...(item.extra || []), `moved: ${toId} ${newId}`]
-    if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}` }
+    if (!item.done) { item.done = true; item.closed = `${store.today()}, moved to ${toId} as ${newId}`; item.mark = null }
     await store.writeFileAtomic(path.join(from.dir, "open.md"), store.renderOpen(src, from.title))
-    return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, status: into.status }
+    return { from: { ws: fromId, id: item.id }, to: { ws: toId, id: newId }, text: item.text, done: wasDone, joined: plan.dupes.length > 0, alike: plan.alike[0] || null, unmarked: plan.unmarked.length > 0, status: into.status }
   })
   for (const id of [fromId, toId]) { try { await store.syncMirror(id) } catch {} } // best effort, as after any item change
   return result

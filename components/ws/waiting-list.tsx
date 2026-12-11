@@ -54,7 +54,7 @@ export function WaitingList({ version, onOpen }: { version: number; onOpen: (id:
                   {i.ws}
                 </button>
                 <span className="w-14 shrink-0 font-mono text-xs text-muted-foreground">{i.id}</span>
-                <span className="min-w-0 flex-1 break-words">{i.text}</span>
+                <span className="min-w-0 flex-1 break-words" title={i.title === i.text ? undefined : i.text}>{i.title}</span>
               </li>
             ))}
           </ul>

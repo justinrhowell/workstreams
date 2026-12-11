@@ -11,7 +11,11 @@ import * as libraryModule from "@/ws/lib/library.mjs"
 
 export const STALE_DAYS = 7
 
-export type Item = { id: string; done: boolean; text: string; waiting: string | null; closed: string | null; added: string | null }
+export type Item = { id: string; done: boolean; text: string; waiting: string | null; closed: string | null; added: string | null; mark: "next" | "idea" | null }
+// An item as the panel shows it: its title, the whole text when that is longer, and its notes.
+export type ItemView = Item & { title: string; notes: { date: string; text: string }[] }
+const itemView = (i: Item): ItemView => ({ ...i, title: store.itemTitle(i), notes: store.notesOf(i) })
+export type NextItem = { ws: string; wsTitle: string; group: string; id: string; title: string; waiting: string | null }
 
 const day = (v: unknown) => String(v ?? "").slice(0, 10)
 
@@ -20,7 +24,7 @@ export async function boardData() {
   const [list, proposals, inbox, queue] = await Promise.all([
     store.listWorkstreams({ broken }),
     summarize.listProposals(undefined, { broken }),
-    capture.listInbox({ broken }),
+    capture.listInbox({ broken, recent: true }),
     summarize.listQueue(),
   ])
   // One spelling per group ("Clients" and "clients" are one group): every card carries the
@@ -28,10 +32,14 @@ export async function boardData() {
   const sections = groupsOf(list) as { name: string; key: string; workstreams: any[] }[]
   const groupName = new Map<string, string>()
   for (const g of sections) for (const w of g.workstreams) groupName.set(w.id, g.name)
+  const next: NextItem[] = [] // marked next, across live workstreams
   const workstreams = await Promise.all(
     list.map(async (w: any) => {
       const items: Item[] = (await store.readOpen(w.id)).items
-      const open = items.filter((i) => !i.done)
+      const open = items.filter(store.isLive)
+      if (["active", "waiting"].includes(w.status)) {
+        for (const i of open) if (i.mark === "next") next.push({ ws: w.id, wsTitle: w.title, group: groupName.get(w.id) || "", id: i.id, title: store.itemTitle(i), waiting: i.waiting })
+      }
       const lastReal = [...w.logs].reverse().find((l: any) => l.summary && !/^\(auto\)/.test(l.summary))
       return {
         id: w.id as string,
@@ -54,7 +62,8 @@ export async function boardData() {
   const trash = await store.listTrash()
   const waitingOnMe = workstreams.reduce((n, w) => n + w.waitingOnMe, 0)
   const groups = sections.filter((g) => g.key).map((g) => g.name)
-  return { workstreams, groups, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length, waitingOnMe }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
+  next.sort((a, b) => a.ws.localeCompare(b.ws) || a.id.localeCompare(b.id, undefined, { numeric: true }))
+  return { workstreams, next, groups, counts: { inbox: inbox.length, review: proposals.length, queued: queue.length, trash: trash.length, waitingOnMe }, root: store.tildify(store.ROOT), staleDays: STALE_DAYS, broken }
 }
 
 export type Board = Awaited<ReturnType<typeof boardData>>
@@ -87,11 +96,13 @@ export async function detailData(id: string) {
     procedure: (w.procedure as string) || null,
     mirror: w.data.mirror ? String(w.data.mirror) : null,
     sources: (w.sources as any[]).map((s) => ({ path: store.tildify(s.path) as string, role: (s.role || "") as string, section: (s.section || "") as string })),
-    open: items.filter((i) => !i.done),
+    // Marked next first, as in the resume prompt.
+    open: [...items.filter((i) => store.isLive(i) && i.mark === "next"), ...items.filter((i) => store.isLive(i) && i.mark !== "next")].map(itemView),
+    ideas: items.filter(store.isIdea).map(itemView),
     decisions,
-    closed: items.filter((i) => i.done).slice(-10).reverse(),
+    closed: items.filter((i) => i.done).slice(-10).reverse().map(itemView),
     logs: ([...w.logs] as any[]).reverse().slice(0, 25).map((l) => ({
-      day: day(l.ended), tool: l.tool || "", title: l.title || "", summary: String(l.summary || ""), source: l.source || "",
+      day: day(l.ended), tool: l.tool || "", title: l.title || "", summary: String(store.lapsedSummary(l) || l.summary || ""), source: l.source || "", unreviewed: !!store.lapsedSummary(l),
       session: (l.session || "") as string, closed: (l.closed || []) as string[], added: (l.added || []) as string[], files: (l.files_touched || []).length as number,
     })),
     proposals: proposals.map(proposalView),
@@ -127,7 +138,7 @@ export async function reviewData() {
 export type SearchHit = {
   kind: "workstream" | "item" | "decision" | "log" | "inbox"
   ws: string | null; wsTitle: string | null; wsStatus: string | null
-  id: string; state: string; text: string; snippet: string | null; date: string | null
+  id: string; state: string; mark?: "next" | "idea" | null; unreviewed?: boolean; text: string; snippet: string | null; date: string | null
   waiting?: string | null; superseded_by?: string | null; tool?: string
 }
 
@@ -143,14 +154,14 @@ export type SearchResult = Awaited<ReturnType<typeof searchData>>
 
 // Open items that wait on someone, by person (you first). Closed items are never listed.
 export async function waitingData() {
-  const groups = (await waitingItems()) as { name: string; me: boolean; items: { ws: string; wsTitle: string; id: string; text: string; waiting: string; added: string | null }[] }[]
+  const groups = (await waitingItems()) as { name: string; me: boolean; items: { ws: string; wsTitle: string; id: string; text: string; title: string; waiting: string; added: string | null }[] }[]
   return { groups, meSet: store.LOCAL.me.length > 0, config: store.tildify(`${store.ROOT}/config.json`) as string }
 }
 
 export type Waiting = Awaited<ReturnType<typeof waitingData>>
 
 export async function inboxData() {
-  return (await capture.listInbox()).map((r: any) => ({
+  return (await capture.listInbox({ recent: true })).map((r: any) => ({
     session: r.session as string, tool: r.tool as string, title: r.title || "", cwd: r.cwd || "", day: day(r.ended),
     turns: r.user_turns ?? null, files: (r.files_touched || []).length, suggestions: r.suggestions || [],
   }))
@@ -187,7 +198,12 @@ export async function workstreamAction(id: string, body: any) {
         text: text(body.text, "item text", true),
         // null or "" clears who the item is waiting on; leaving it out keeps it
         waiting: body.waiting === null || body.waiting === "" ? null : text(body.waiting, "waiting", true),
+        note: text(body.note, "note", true),
       })
+    case "mark": {
+      if (body.mark !== null && !store.MARKS.includes(body.mark)) throw new Error(`mark must be ${store.MARKS.join(", ")} or null`)
+      return store.markItems(id, [text(body.item, "item")], body.mark)
+    }
     case "status": {
       const patch: Record<string, string> = {}
       if (body.status !== undefined) {

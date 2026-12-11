@@ -19,9 +19,11 @@ export const MCP = path.join(PKG, "mcp", "server.mjs")
 // Claude and Codex count seconds; Gemini counts milliseconds. Codex and Gemini wait on
 // SessionEnd before exiting, so their end hooks stay short; heavy work (the summarizer)
 // is always detached.
-const TIMEOUTS = { claude: { start: 10, end: 20 }, codex: { start: 10, end: 3 }, gemini: { start: 10_000, end: 5_000 } }
+const TIMEOUTS = { claude: { start: 10, end: 20, prompt: 10 }, codex: { start: 10, end: 3 }, gemini: { start: 10_000, end: 5_000 } }
 export const TOOLS = ["claude", "codex", "gemini"]
-const EVENTS = { start: "SessionStart", end: "SessionEnd" }
+// `prompt` (Claude Code only) is what makes "ws go <id>", typed as a message, load the workstream.
+const EVENTS = { start: "SessionStart", end: "SessionEnd", prompt: "UserPromptSubmit" }
+const eventsOf = (tool) => Object.entries(EVENTS).filter(([event]) => event in TIMEOUTS[tool])
 
 export const settingsFile = (tool, env = process.env) =>
   tool === "claude" ? path.join(claudeDir(env), "settings.json")
@@ -78,7 +80,7 @@ export function mergeHooks(settings, tool, opts) {
   out.hooks ||= {}
   const changes = []
   const notes = []
-  for (const [event, name] of Object.entries(EVENTS)) {
+  for (const [event, name] of eventsOf(tool)) {
     const command = hookCommand(tool, event, opts)
     const timeout = TIMEOUTS[tool][event]
     const groups = (out.hooks[name] ||= [])
@@ -126,7 +128,7 @@ export function mergeHooks(settings, tool, opts) {
 export function removeHooks(settings, tool) {
   const out = structuredClone(settings || {})
   const changes = []
-  for (const [event, name] of Object.entries(EVENTS)) {
+  for (const [event, name] of eventsOf(tool)) {
     const groups = out.hooks?.[name]
     if (!Array.isArray(groups)) continue
     for (const g of groups) {

@@ -121,6 +121,7 @@ export function BoardApp() {
   // is forgotten, so the filter doesn't come back on its own if a group of that name is made later.
   if (groupFilter && !board.groups.includes(groupFilter)) setGroupFilter(null)
   const group = groupFilter && !board.groups.includes(groupFilter) ? null : groupFilter
+  const nextItems = board.next.filter((i) => group === null || i.group === group)
   const inColumns = board.workstreams.filter((w) => columns.some((c) => c.status === w.status))
   const groupChips = [
     { value: null as string | null, label: "All", count: inColumns.length },
@@ -225,6 +226,28 @@ export function BoardApp() {
                 {board.broken.map((b) => <li key={b.id}><span className="font-mono">{b.id}</span>: {b.error}</li>)}
               </ul>
             </div>
+          )}
+          {/* The few items marked next, across workstreams. Nothing here until something is marked. */}
+          {!searching && nextItems.length > 0 && (
+            <section aria-labelledby="next-heading" className="mb-6">
+              <h2 id="next-heading" className="mb-2 flex items-baseline gap-2 border-b pb-1.5 text-sm font-medium">
+                Next <span className="font-normal tabular-nums text-muted-foreground">{nextItems.length}</span>
+              </h2>
+              <ul className="grid gap-x-6 gap-y-1 xl:grid-cols-2">
+                {nextItems.map((i) => (
+                  <li key={`${i.ws}/${i.id}`} className="min-w-0">
+                    <button
+                      className="flex w-full items-baseline gap-3 rounded-md px-1 py-1 text-left text-sm hover:bg-muted/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                      onClick={() => open(i.ws)}
+                    >
+                      <span className="w-32 shrink-0 truncate text-xs text-muted-foreground" title={i.wsTitle}>{i.ws}</span>
+                      <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground">{i.id}</span>
+                      <span className="min-w-0 flex-1">{i.title}{i.waiting && <span className="text-xs text-muted-foreground"> · waiting on {i.waiting}</span>}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {/* Active is where the work is, so it gets the room: its cards flow side by side, the other columns stay one card wide. */}
           <div className={`grid items-start gap-x-6 gap-y-6 md:grid-cols-2 ${showArchived ? "xl:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))] 2xl:grid-cols-[minmax(0,3fr)_repeat(4,minmax(0,1fr))]" : "xl:grid-cols-[minmax(0,2fr)_repeat(3,minmax(0,1fr))] 2xl:grid-cols-[minmax(0,3fr)_repeat(3,minmax(0,1fr))]"}`}>

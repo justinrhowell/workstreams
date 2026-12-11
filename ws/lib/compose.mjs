@@ -4,7 +4,7 @@ import { promises as fs, existsSync } from "node:fs"
 import path from "node:path"
 import os from "node:os"
 
-import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd, isProcedureName, PROC_DIR } from "./store.mjs"
+import { getWorkstream, getProcedure, readOpen, readDecisions, fillVars, variablesIn, tildify, expand, LOCAL, parseMd, isProcedureName, PROC_DIR, isLive, itemTitle, itemMore, lapsedSummary } from "./store.mjs"
 import { listProposals } from "./summarize.mjs"
 
 // The command line that starts each tool with the prompt as its first message, or resumes
@@ -172,28 +172,32 @@ export async function compose(id, { tool, inline = false } = {}) {
   }
 
   const { items } = await readOpen(id)
-  const open = items.filter((i) => !i.done)
-  if (open.length) {
-    parts.push("Still open:\n" + open.map((i) => `- ${i.id} ${i.text}${i.waiting ? ` (waiting on ${i.waiting})` : ""}`).join("\n"))
+  const open = items.filter(isLive)
+  const line = (i) => `- ${i.id} ${itemTitle(i)}${i.waiting ? ` (waiting on ${i.waiting})` : ""}${itemMore(i) ? ` [${itemMore(i)}]` : ""}`
+  const next = open.filter((i) => i.mark === "next"), later = open.filter((i) => i.mark !== "next")
+  if (next.length) parts.push("Next (marked by the user):\n" + next.map(line).join("\n"))
+  if (later.length) parts.push("Still open:\n" + later.map(line).join("\n"))
+  if (open.some((i) => itemMore(i))) {
+    parts.push(`An item with [… characters] or [… notes] has more to read: \`ws_show\` with id "${id}" and items ["<ID>"], or \`ws item show ${id} <ID>\`.`)
   }
 
   // Prefer the newest session with a real summary; mention unsummarized ones after it.
   const isAuto = (l) => /^\(auto\)/.test(l.summary || "")
   const lastIdx = ws.logs.findLastIndex((l) => l.summary && !isAuto(l))
-  const later = ws.logs.slice(lastIdx + 1).filter(isAuto)
+  const since = ws.logs.slice(lastIdx + 1).filter(isAuto)
   if (lastIdx >= 0) {
     const last = ws.logs[lastIdx]
     const when = String(last.ended || "").slice(0, 10)
     parts.push(`Last session (${[when, last.tool].filter(Boolean).join(", ")}): ${last.summary.split("\n")[0]}`)
   }
-  if (later.length) {
+  if (since.length) {
     // Unreviewed drafts are model output from transcripts that may quote untrusted text, so
     // their wording never goes into the prompt (sent as the user's message); only a pointer.
     const drafts = new Set((await listProposals(id)).map((p) => p.session))
     parts.push(`Sessions since then with no notes (check their changes):\n` +
-      later.slice(-3).map((l) =>
+      since.slice(-3).map((l) =>
         `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""} "${l.title || "untitled"}"` +
-          (drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
+          (lapsedSummary(l) ? " (an unreviewed model summary is in its log)" : drafts.has(l.session) ? " (a machine-drafted summary is waiting for the user in `ws review`)" : ""),
       ).join("\n"))
   }
 

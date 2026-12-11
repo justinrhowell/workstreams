@@ -36,9 +36,9 @@ export async function waitingItems({ who, me = false, all = false, broken } = {}
   const rows = []
   for (const w of list) {
     for (const i of (await store.readOpen(w.id)).items) {
-      if (i.done || !i.waiting) continue // closed means closed: never listed as waiting
+      if (!store.isLive(i) || !i.waiting) continue // closed means closed, and nobody has agreed to an idea yet
       for (const name of waitingNames(i.waiting)) {
-        rows.push({ name, mine: isMe(name, names), ws: w.id, wsTitle: w.title, id: i.id, text: i.text, waiting: i.waiting, added: i.added || null })
+        rows.push({ name, mine: isMe(name, names), ws: w.id, wsTitle: w.title, id: i.id, text: i.text, title: store.itemTitle(i), waiting: i.waiting, added: i.added || null })
       }
     }
   }
@@ -50,7 +50,7 @@ export async function waitingItems({ who, me = false, all = false, broken } = {}
     const key = r.mine ? "\0me" : lower(label)
     if (!groups.has(key)) groups.set(key, { name: label, me: r.mine, items: [] })
     const g = groups.get(key)
-    if (!g.items.some((x) => x.ws === r.ws && x.id === r.id)) g.items.push({ ws: r.ws, wsTitle: r.wsTitle, id: r.id, text: r.text, waiting: r.waiting, added: r.added })
+    if (!g.items.some((x) => x.ws === r.ws && x.id === r.id)) g.items.push({ ws: r.ws, wsTitle: r.wsTitle, id: r.id, text: r.text, title: r.title, waiting: r.waiting, added: r.added })
   }
   let out = [...groups.values()]
   if (me) out = out.filter((g) => g.me)
@@ -61,6 +61,20 @@ export async function waitingItems({ who, me = false, all = false, broken } = {}
   // Oldest first inside a group (undated last: nothing says how old they are).
   for (const g of out) g.items.sort((a, b) => String(a.added || "9999").localeCompare(String(b.added || "9999")))
   return out.sort((a, b) => b.me - a.me || b.items.length - a.items.length || a.name.localeCompare(b.name))
+}
+
+// Items carrying one mark (next or idea), workstream by workstream. Parked workstreams are left
+// out unless asked for: something put aside isn't next.
+export async function markedItems(mark, { ws, all = false, broken } = {}) {
+  const list = (await store.listWorkstreams({ broken, logs: false })).filter((w) => (ws ? w.id === ws : ["active", "waiting", ...(all ? ["parked"] : [])].includes(w.status)))
+  if (ws && !list.length) throw new Error(`No workstream "${ws}"`)
+  const out = []
+  for (const w of list) {
+    for (const i of (await store.readOpen(w.id)).items) {
+      if (!i.done && i.mark === mark) out.push({ ws: w.id, wsTitle: w.title, group: w.group || "", id: i.id, text: i.text, title: store.itemTitle(i), more: store.itemMore(i), waiting: i.waiting, added: i.added || null })
+    }
+  }
+  return out
 }
 
 // "12d" from an added date; "" when the item has none.

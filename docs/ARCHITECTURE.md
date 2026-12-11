@@ -41,7 +41,7 @@ $WS_ROOT (default $XDG_DATA_HOME/ws or ~/.local/share/ws; never inside this repo
 ```mermaid
 graph LR
   CLI[ws CLI] --> LIB[ws/lib]
-  HOOKS[SessionStart / SessionEnd hooks<br/>Claude Code, Codex, Gemini CLI] --> LIB
+  HOOKS[SessionStart / SessionEnd / prompt hooks<br/>Claude Code, Codex, Gemini CLI] --> LIB
   MCP[ws MCP server] --> LIB
   BOARD[Board: Next app, 127.0.0.1] --> LIB
   LIB --> FS[(WS_ROOT markdown)]
@@ -114,6 +114,10 @@ All writers go through `ws/lib`. That way item IDs are allocated once, the `open
   - **Confirmed twice over:** the CLI shows what would move and asks (or takes `--yes`; with `--json` it never asks, so it needs `--dry-run` or `--yes`); the MCP tool returns that preview with a fingerprint and applies only when called again with it, so an agent can only carry out the merge a person was shown. The fingerprint covers the preview and what moves with it (each record in full, the text of each log and draft, each read-first source that would be added), so either way the merge stops if any of that changed in between; a change to `<into>` that the preview doesn't show does not stop it.
 - **Moving one item** (`ws item move`, `ws_item_move`; `moveItem` in `combine.mjs`) writes it into the target the way a merge does (new ID, `from:` line, kept once when the same task is open there) and then closes the original with an indented `moved: <to> <NEW-ID>` line instead of deleting it. `merge.mjs` keeps a record that only one machine still has, so a deleted line would return at the next sync; a closed one stays closed. A later merge of the two workstreams skips these stubs, so the moved item is neither added twice nor closed. The `from:` line on the moved item is the lasting link: if a sync has to renumber the moved item (another machine gave the same new ID to something else), the stub's `moved:` line still names the old number.
 - **Prefixes** are unique across workstreams, archived ones included (`freePrefix`, `prefixHolder` in `store.mjs`): checked when a workstream is created and when its prefix is changed. Data from before the rule may hold clashes; nothing is renumbered, and `ws doctor` lists them.
+- **Marks and notes** are indented lines too: `mark: next` or `mark: idea` (read into the item's `mark`, so a merge treats it as one field and removing it sticks) and `note: YYYY-MM-DD …` (left among the item's free lines, which merge as a union, so both sides' notes stay). `isLive` in `store.mjs` is the one definition of open work: not closed, and not an idea.
+- **Drafts lapse** in `expireDrafts` (`summarize.mjs`), run by `ws tidy`, which the start hook spawns at most once a day. What it writes depends on the draft alone, and with sync on only the machine that ran the session does it, so two machines can't write the same log differently. An on-topic summary of a session without notes goes in the log's `unreviewed_summary` field while its text stays the `(auto)` placeholder, so machines on an older version also take it for a session without notes.
+- **`ws go` typed in a session** is the `UserPromptSubmit` hook (`promptContext` in `capture.mjs`). It records the session as `named`, which ranks with `WS_ID` when the session is filed and survives a resume; a filing by hand still wins.
+- **Guessed field names** in MCP calls are put right in `tool-input.mjs` before the SDK checks them. The published schemas have one name per field.
 - Each item records the day it was added on an indented `added:` line. Indented lines under an item have always belonged to it, so a machine running an older version keeps and merges the line without reading it. `ws item dates` dates older items from the session log that first lists them under `added:`; items no log lists stay undated.
 - A "park" or handoff skill in your agent setup can call the same MCP tools to record what a session changed before you switch away.
 

@@ -1,8 +1,8 @@
 "use client"
 
-import type { Board, Check, Detail, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
+import type { Board, Check, Detail, ItemView, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting } from "@/lib/ws/server"
 
-export type { Board, Check, Detail, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting }
+export type { Board, Check, Detail, ItemView, Library, LibraryCompare, LibraryDetail, LibraryPrompt, LibraryRun, SearchHit, SearchResult, Waiting }
 export type Workstream = Board["workstreams"][number]
 export type InboxRow = { session: string; tool: string; title: string; cwd: string; day: string; turns: number | null; files: number; suggestions: string[] }
 export type Proposal = Detail["proposals"][number]

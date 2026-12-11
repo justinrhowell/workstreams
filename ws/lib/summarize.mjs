@@ -149,12 +149,14 @@ export async function listQueue() {
 }
 
 // Fire-and-forget drain in its own process group, so it outlives the hook.
-export function spawnDrain() {
+export const spawnDrain = () => spawnWs(["summarize", "--drain", "--quiet"])
+export const spawnTidy = () => spawnWs(["tidy", "--quiet"])
+function spawnWs(argv) {
   // Plain path join (not new URL(..., import.meta.url)) so bundlers don't try to pull the CLI in.
   const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "ws.mjs")
   // Inside a bundle (the board) that path points into .next; fall back to `ws` on PATH.
   const [cmd, args] = existsSync(bin) ? [process.execPath, [bin]] : ["ws", []]
-  const child = spawn(cmd, [...args, "summarize", "--drain", "--quiet"], {
+  const child = spawn(cmd, [...args, ...argv], {
     detached: true, stdio: "ignore", env: { ...process.env },
   })
   child.on("error", () => {})
@@ -410,11 +412,16 @@ async function checkHttp(res, what) {
   throw new Error(msg)
 }
 
+// What is left to do can be in an item's notes as well as its title: the model sees both.
+function itemForModel(i) {
+  const notes = store.notesOf(i).map((n) => `${n.date} ${n.text}`).join(" / ")
+  return `${i.id} ${i.mark === "idea" ? "(an idea, not agreed to) " : ""}${i.text}${notes ? ` [notes: ${notes.length > 2400 ? `${notes.slice(0, 1200)} … ${notes.slice(-1200)}` : notes}]` : ""}`
+}
 export async function callModel(cfg, ws, openItems, digest, decided = []) {
   const model = await chooseModel(cfg)
   const user = [
     `WORKSTREAM: ${ws.title} (${ws.id})`,
-    `OPEN ITEMS:\n${openItems.map((i) => `${i.id} ${i.text}`).join("\n") || "(none)"}`,
+    `OPEN ITEMS:\n${openItems.map(itemForModel).join("\n") || "(none)"}`,
     `DECIDED:\n${decided.map((d) => `${d.id} ${d.text}`).join("\n") || "(none)"}`,
     `SESSION DIGEST:\n${digest}`,
   ].join("\n\n")
@@ -993,6 +1000,7 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
         const { data, content } = parseMd(store.normalizeEol(text))
         // Never replace a summary someone wrote; only fill an "(auto)" placeholder.
         if (content.trim() && !/^\(auto\)/.test(content.trim())) { applied.skipped.push("summary: session already has notes"); return }
+        delete data.unreviewed_summary // a lapsed draft's; this one a person accepted
         data.source = `${data.source || "hook"}+model`
         if (p.model) data.summary_model = String(p.model) // YAML can't hold undefined
         if (applied.closed.length) data.closed = applied.closed
@@ -1002,6 +1010,73 @@ async function applyProposal(p, { close = true, add = true, summary = true, unve
     })
   }
   return applied
+}
+
+// Drafts nobody looked at within `days` lapse, so the queue holds only what is recent:
+// - the summary is kept in the session's log when the session has no notes of its own, as the
+//   field `unreviewed_summary`. The log's text stays the "(auto)" placeholder, which every
+//   version of ws takes for no notes, so the wording can't reach a resume prompt on a machine
+//   that runs an older one either. Not for an off-topic draft, whose summary was written
+//   against the wrong workstream;
+// - what it proposed is never applied. It is listed in the log (`draft_expired`), where
+//   `ws find` finds it.
+// What is written depends on the draft alone, so two machines doing this at once write the
+// same file. With sync on, a machine leaves drafts for sessions that ran elsewhere to that one.
+export async function expireDrafts({ days, dryRun = false, now = Date.now() } = {}) {
+  const out = []
+  if (!days) return out
+  for (const p of await listProposals()) {
+    const made = new Date(p.created).getTime()
+    if (p.interrupted || Number.isNaN(made) || now - made < days * 864e5) continue
+    const log = p.log ? path.join(store.wsDir(p.ws), "log", String(p.log).split(/[\\/]/).pop()) : null
+    const row = { ws: p.ws, session: p.session, created: p.created, summary: p.summary.split("\n")[0], kept: false }
+    try {
+      const raw = log && (await store.readText(log))
+      if (!raw) continue // no log to keep it in: the draft stays until someone looks at it
+      const { host } = parseMd(raw).data
+      if (store.LOCAL.enabled && host && host !== store.LOCAL.machine) continue
+      const file = proposalFile(p)
+      await store.withLock(file, async () => {
+        const text = await store.readText(file)
+        if (text === null) return
+        const cur = parseMd(text)
+        if (proposalFingerprint({ ...cur.data, summary: cur.content.trim() }) !== proposalFingerprint(p)) return // drafted again meanwhile
+        await store.withLock(path.join(path.dirname(log), ".capture"), async () => {
+          const { data, content } = parseMd(store.normalizeEol(await fs.readFile(log, "utf-8")))
+          const keep = !p.off_topic && p.summary && (!content.trim() || /^\(auto\)/.test(content.trim()))
+          const left = {
+            close: [...(p.close || []), ...(p.unverified || [])].map((c) => c.id),
+            add: (p.add || []).map((a) => a.text), decide: (p.decide || []).map((d) => d.text),
+          }
+          for (const k of Object.keys(left)) if (!left[k].length) delete left[k]
+          row.kept = !!keep
+          row.left = left
+          if (dryRun) return
+          if (!content.trim() || /^\(auto\)/.test(content.trim())) { delete data.unreviewed_summary; delete data.summary_model } // an earlier draft's
+          delete data.draft_expired
+          if (keep) {
+            data.unreviewed_summary = p.summary
+            if (p.model) data.summary_model = String(p.model)
+          }
+          if (Object.keys(left).length) data.draft_expired = left
+          await store.writeFileAtomic(log, store.stringifyMd(`\n${content.trim()}\n`, data))
+        })
+        if (!dryRun) { await fs.rm(file, { force: true }); store.touched(file) }
+        out.push(row)
+      })
+    } catch (e) { out.push({ ...row, error: e.message }) }
+  }
+  return out
+}
+
+// Once a day, in the background: started by the session-start hook, never waited for.
+const TIDY_STAMP = path.join(QUEUE_DIR, ".tidied")
+export async function tidyDue() {
+  const last = await fs.stat(TIDY_STAMP).then((s) => s.mtimeMs, () => 0)
+  if (Date.now() - last < 24 * 3600 * 1000) return false
+  await fs.mkdir(QUEUE_DIR, { recursive: true })
+  await fs.writeFile(TIDY_STAMP, "")
+  return true
 }
 
 // Only ever deletes a draft file inside the proposals folder of its own workstream.

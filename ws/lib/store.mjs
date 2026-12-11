@@ -446,7 +446,7 @@ export const HIDDEN_STATUSES = ["done", "archived"]
 export async function openLeft(id) {
   const ws = await getWorkstream(id, { logs: false })
   if (!HIDDEN_STATUSES.includes(ws.status)) return { status: ws.status, open: [] }
-  return { status: ws.status, open: (await readOpen(id)).items.filter((i) => !i.done).map((i) => ({ id: i.id, text: i.text, waiting: i.waiting })) }
+  return { status: ws.status, open: (await readOpen(id)).items.filter(isLive).map((i) => ({ id: i.id, text: i.text, waiting: i.waiting })) }
 }
 // The same, as a sentence ("" when nothing is left open).
 export function openLeftNote(id, { status, open }) {
@@ -651,6 +651,46 @@ const ITEM_RE = /^- \[( |x)\] ([A-Za-z][A-Za-z0-9]*-\d+) (.*)$/
 // lines belong to the record above them in every version of ws, so a machine on older code
 // keeps the line (and merges it) without knowing what it means.
 const ADDED_RE = /^added: (\d{4}-\d{2}-\d{2})$/
+// What the person said about an item, on a line of its own like the date ("  mark: next"):
+//   next  one of the few to do next (`ws next` lists them across workstreams)
+//   idea  kept and searchable, but nobody has agreed to do it: not counted as open work
+export const MARKS = ["next", "idea"]
+const MARK_RE = /^mark: (next|idea)$/
+// How many items one workstream may have marked next: past a few, "next" stops meaning anything.
+export const NEXT_MAX = 3
+// Progress on an item, one dated line each ("  note: 2026-01-31 Sent to the client"). They stay
+// with the item's other free lines (`extra`), so a merge keeps the notes of both sides.
+const NOTE_RE = /^note: (\d{4}-\d{2}-\d{2}) (.+)$/
+export const notesOf = (item) => (item.extra || []).map((l) => l.match(NOTE_RE)).filter(Boolean).map((m) => ({ date: m[1], text: m[2] }))
+const noteLine = (text) => `note: ${today()} ${oneLine(text)}`
+
+// Open work: not closed, and not just an idea. Every count and list of "open items" uses this.
+export const isIdea = (i) => !i.done && i.mark === "idea"
+export const isLive = (i) => !i.done && i.mark !== "idea"
+
+// An item's text is its title. A longer one is cut where a sentence ends (the rest follows as a
+// note), or between words (then the note has the whole text), so nothing typed is lost.
+export const TITLE_MAX = 200
+export function splitTitle(value, max = TITLE_MAX) {
+  const text = oneLine(value)
+  if (text.length <= max) return { title: text, rest: "" }
+  let at = 0
+  for (const m of text.slice(0, max + 1).matchAll(/[.;!?](?= )/g)) if (m.index >= 40 && m.index < max) at = m.index + 1
+  if (at) return { title: text.slice(0, at).replace(/;$/, ""), rest: text.slice(at).trim() }
+  const space = text.slice(0, max).lastIndexOf(" ")
+  return { title: `${text.slice(0, space >= 40 ? space : max - 1)}…`, rest: text }
+}
+// How an item is shown in a list: its title, and what else there is to read. Items written
+// before titles were kept short still hold their whole text, so they are cut here, not on disk.
+export function itemTitle(i) {
+  const { title, rest } = splitTitle(i.text)
+  return rest && !title.endsWith("…") ? `${title} …` : title
+}
+export function itemMore(i) {
+  const cut = splitTitle(i.text).rest ? `${oneLine(i.text).length} characters` : ""
+  const n = notesOf(i).length
+  return [cut, n ? `${n} note${n === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
+}
 
 // One spelling per person in "waiting on": no trailing punctuation ("Dana:"), and the words
 // an agent uses for the person it works for ("user", "me") become that person's name when
@@ -681,7 +721,9 @@ export function parseOpen(text) {
       else if (!line.trim() || MANAGED_LINE.test(line)) {} // blank lines don't end a record
       else if (cur && /^\s/.test(line)) {
         const a = !cur.added && line.trim().match(ADDED_RE)
+        const k = line.trim().match(MARK_RE)
         if (a) cur.added = a[1]
+        else if (k) cur.mark ??= k[1] // a merge by an older ws can leave two: the first counts
         else cur.extra.push(line.trim())
       }
       else { notes.push(line); cur = null }
@@ -696,7 +738,7 @@ export function parseOpen(text) {
     if (c) { closed = c[1] || null; rest = rest.slice(0, -c[0].length) }
     const w = rest.match(/ @waiting:(\S*)$/)
     if (w) { waiting = trimWaiting(w[1].replace(/_/g, " ")) || null; rest = rest.slice(0, -w[0].length) }
-    cur = { id: m[2], done: m[1] === "x", text: rest.trim(), waiting, closed, added: null, extra: [] }
+    cur = { id: m[2], done: m[1] === "x", text: rest.trim(), waiting, closed, added: null, mark: null, extra: [] }
     items.push(cur)
   }
   const maxN = Math.max(0, ...items.map((i) => Number(i.id.split("-").pop())))
@@ -710,7 +752,7 @@ function renderItem(i) {
   if (i.waiting) s += ` @waiting:${oneLine(i.waiting).replace(/ /g, "_")}`
   else if (/ ?@waiting:\S*$/.test(text) || (i.done && !i.closed && / \(closed [^)]*\)$/.test(text))) s += " @waiting:"
   if (i.closed) s += ` (closed ${String(i.closed).replace(/[()]/g, "")})`
-  return [s, ...(ADDED_RE.test(`added: ${i.added}`) ? [`  added: ${i.added}`] : []), ...(i.extra || []).map((l) => `  ${l}`)].join("\n")
+  return [s, ...(ADDED_RE.test(`added: ${i.added}`) ? [`  added: ${i.added}`] : []), ...(!i.done && MARKS.includes(i.mark) ? [`  mark: ${i.mark}`] : []), ...(i.extra || []).map((l) => `  ${l}`)].join("\n")
 }
 
 export function renderOpen({ next, items, notes }, title) {
@@ -848,7 +890,7 @@ const MIRROR_END = "<!-- /ws:open -->"
 
 export async function renderMirror(id) {
   const { items } = await readOpen(id)
-  const open = items.filter((i) => !i.done)
+  const open = items.filter(isLive)
   return [
     `${mirrorStart(id)} generated by ws. Change items with \`ws item\`, not here. -->`,
     `_Open items (ws, updated ${today()}):_`,
@@ -885,11 +927,25 @@ async function syncMirrorUnlocked(id, file, { force = false, init = false } = {}
   return { action: "written", file }
 }
 
-export function addItem(id, text, { waiting } = {}) {
+const checkMark = (mark) => {
+  if (mark && !MARKS.includes(mark)) throw new Error(`mark must be ${MARKS.join(" or ")}, not "${mark}"`)
+  return mark || null
+}
+function refuseMoreNext(state, adding, id) {
+  const now = state.items.filter((i) => !i.done && i.mark === "next" && !adding.includes(i))
+  if (now.length + adding.length <= NEXT_MAX) return
+  throw conflict(`${id} can have ${NEXT_MAX} items marked next${now.length ? ` and has ${now.map((i) => `${i.id} (${itemTitle(i)})`).join("; ")}. Close one, or take its mark off, first` : ""}`)
+}
+
+export function addItem(id, text, { waiting, mark, note } = {}) {
   return mutateOpen(id, (state, ws) => {
-    text = oneLine(text)
-    if (!text) throw new Error("item text is empty")
-    const item = { id: `${ws.prefix}-${state.next}`, done: false, text, waiting: waiting ? normWaiting(waiting) : null, closed: null, added: today() }
+    const { title, rest } = splitTitle(text)
+    if (!title) throw new Error("item text is empty")
+    const item = {
+      id: `${ws.prefix}-${state.next}`, done: false, text: title, waiting: waiting ? normWaiting(waiting) : null, closed: null, added: today(),
+      mark: checkMark(mark), extra: [rest, note].filter((n) => n && oneLine(n)).map(noteLine),
+    }
+    if (item.mark === "next") refuseMoreNext(state, [item], id)
     state.next += 1
     state.items.push(item)
     return item
@@ -930,18 +986,46 @@ export function closeItems(id, itemIds, { session, note, expect = {} } = {}) {
     // Keep open.md readable: the full evidence lives in the session log, not in this line.
     const n = note && oneLine(note).replace(/[()]/g, "")
     const closed = [today(), session && oneLine(session).slice(0, 8), n && (n.length > 160 ? n.slice(0, 159) + "…" : n)].filter(Boolean).join(", ")
-    for (const item of items) { item.done = true; item.closed = closed }
+    for (const item of items) { item.done = true; item.closed = closed; item.mark = null }
     return items
   })
 }
 
-export function editItem(id, itemId, { text, waiting }) {
+// `note` adds a dated line and leaves the title alone. A new title for an item whose text was
+// longer than a title keeps the old text as a note: lists show such an item cut short, so
+// whoever rewords it may never have seen the rest.
+export function editItem(id, itemId, { text, waiting, note }) {
   return mutateOpen(id, (state) => {
     const item = state.items.find((i) => i.id.toUpperCase() === itemId.toUpperCase())
     if (!item) throw new Error(`${itemId} not found in ${id}`)
-    if (text && oneLine(text)) item.text = oneLine(text)
+    const keep = []
+    if (text && oneLine(text) && oneLine(text) !== oneLine(item.text)) {
+      const { title, rest } = splitTitle(text)
+      const was = oneLine(item.text)
+      if (was.length > TITLE_MAX && !oneLine(text).includes(was)) keep.push(`Earlier text: ${was}`)
+      if (rest) keep.push(rest)
+      item.text = title
+    }
+    if (note && oneLine(note)) keep.push(note)
+    if (keep.length) item.extra = [...(item.extra || []), ...keep.map(noteLine)]
     if (waiting !== undefined) item.waiting = waiting ? normWaiting(waiting) : null
     return item
+  })
+}
+
+// Mark items next or idea, or take the mark off (null). All or nothing, like closing.
+export function markItems(id, itemIds, mark) {
+  return mutateOpen(id, (state) => {
+    mark = checkMark(mark)
+    const items = [...new Set(itemIds.map((itemId) => {
+      const item = state.items.find((i) => i.id.toUpperCase() === String(itemId).toUpperCase())
+      if (!item) throw conflict(`${itemId} not found in ${id}`)
+      if (item.done) throw conflict(`${item.id} is closed`)
+      return item
+    }))]
+    if (mark === "next") refuseMoreNext(state, items, id)
+    for (const i of items) i.mark = mark
+    return items
   })
 }
 
@@ -1082,6 +1166,10 @@ export async function listLogs(id) {
   }
   return logs.sort((a, b) => String(a.ended || "").localeCompare(String(b.ended || "")) || a.mtimeMs - b.mtimeMs)
 }
+
+// The model summary a lapsed draft left in a log, for as long as the log has no real notes:
+// whatever someone writes there since counts instead.
+export const lapsedSummary = (l) => (l.unreviewed_summary && /^(\(auto\)|$)/.test(String(l.summary || "").trim()) ? String(l.unreviewed_summary) : "")
 
 export async function appendLog(id, entry) {
   const ws = await getWorkstream(id)

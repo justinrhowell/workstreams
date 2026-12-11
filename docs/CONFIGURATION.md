@@ -77,7 +77,7 @@ Tool output is never sent, including the output of `!` shell commands and slash 
 
 Your name as it appears in "waiting on", or a list of names (`["Dana", "DK"]`; the first is the one ws writes). With it set, `ws waiting --me` and the board's "Waiting on" tab list your items first, and an item an agent adds as waiting on "user" or "me" is stored under your name. Without it, only items waiting on "user" or "me" count as yours. Set it on each machine you use.
 
-### `expireDays`
+### expireDays
 
 ```json
 { "expireDays": 14 }

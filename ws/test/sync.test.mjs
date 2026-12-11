@@ -618,3 +618,25 @@ test("extra URLs on origin are cleared; data goes only to the configured remote"
   assert.notEqual(git(tmp, "--git-dir", extra, "rev-parse", "-q", "--verify", "main").code, 0, "nothing went to the extra URL")
   assert.equal(git(a.root, "config", "--get-all", "remote.origin.url").out.trim(), remote)
 })
+
+test("two machines lapse the same draft and still sync: only the one that ran the session writes", async () => {
+  const remote = await bare("lapse")
+  const a = await machine("lap-a", { remote })
+  a.okWs("new", "site", "--title", "Site", "--cwd", proj)
+  const session = "eeeeeeee-0000-4000-8000-000000000001"
+  const logRel = "ws/site/log/2026-01-01_s.md"
+  await fs.mkdir(path.join(a.root, "ws/site/log"), { recursive: true })
+  await fs.writeFile(path.join(a.root, logRel), `---\nsession: ${session}\ntool: claude\nended: '2026-01-01T00:00:00.000Z'\nsource: hook\nhost: lap-a\n---\n\n(auto) no notes\n`)
+  const { proposalsDir, ROOT } = await import(STORE)
+  const dir = path.relative(ROOT, proposalsDir("site"))
+  await fs.mkdir(path.join(a.root, dir), { recursive: true })
+  await fs.writeFile(path.join(a.root, dir, "d.md"), `---\nws: site\nsession: ${session}\ntool: claude\nlog: 2026-01-01_s.md\nmodel: m\ncreated: '2026-01-01T00:00:00.000Z'\nclose: []\nadd: []\nunverified: []\ndecide: []\n---\n\nMoved the host.\n`)
+  a.okWs("sync")
+  const b = await machine("lap-b", { remote })
+  b.okWs("sync")
+  assert.match(b.okWs("tidy"), /0 drafts/)
+  assert.match(a.okWs("tidy"), /1 draft /)
+  a.okWs("sync"); b.okWs("sync")
+  assert.match(await b.read(logRel), /unreviewed: true[\s\S]*Moved the host/)
+  assert.ok(!existsSync(path.join(b.root, dir, "d.md")))
+})

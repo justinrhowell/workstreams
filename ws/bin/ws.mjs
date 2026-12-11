@@ -750,8 +750,8 @@ async function cmdDoctor(id) {
 }
 
 async function cmdInbox(sub, a, b, rest) {
-  const rows = await capture.listInbox({ recent: !opt.all })
-  const every = opt.all ? rows : await capture.listInbox() // a session named by its id can be an older one
+  const every = await capture.listInbox() // a session named by its id can be an older one
+  const rows = opt.all ? every : every.filter((r) => capture.isRecent(r, CONFIG.expireDays))
   const pickRow = (n) => {
     const r = /^\d+$/.test(n || "") ? rows[Number(n) - 1] : every.find((r) => r.session?.startsWith(n || "\0"))
     if (!r) die(`No inbox row "${n}". Run \`ws inbox\` to see numbers.`)

@@ -1029,10 +1029,10 @@ export async function expireDrafts({ days, dryRun = false, now = Date.now() } = 
     const made = new Date(p.created).getTime()
     if (p.interrupted || Number.isNaN(made) || now - made < days * 864e5) continue
     const log = p.log ? path.join(store.wsDir(p.ws), "log", String(p.log).split(/[\\/]/).pop()) : null
-    const raw = log && (await store.readText(log))
-    if (!raw) continue // no log to keep it in: the draft stays until someone looks at it
     const row = { ws: p.ws, session: p.session, created: p.created, summary: p.summary.split("\n")[0], kept: false }
     try {
+      const raw = log && (await store.readText(log))
+      if (!raw) continue // no log to keep it in: the draft stays until someone looks at it
       const { host } = parseMd(raw).data
       if (store.LOCAL.enabled && host && host !== store.LOCAL.machine) continue
       const file = proposalFile(p)

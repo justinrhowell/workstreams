@@ -138,7 +138,7 @@ export async function reviewData() {
 export type SearchHit = {
   kind: "workstream" | "item" | "decision" | "log" | "inbox"
   ws: string | null; wsTitle: string | null; wsStatus: string | null
-  id: string; state: string; mark?: "next" | "idea" | null; text: string; snippet: string | null; date: string | null
+  id: string; state: string; mark?: "next" | "idea" | null; unreviewed?: boolean; text: string; snippet: string | null; date: string | null
   waiting?: string | null; superseded_by?: string | null; tool?: string
 }
 

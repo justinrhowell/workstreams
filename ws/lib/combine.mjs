@@ -50,6 +50,9 @@ const MOVED_RE = new RegExp(`^moved: (${store.ID_RE.source.slice(1, -1)}) (${REC
 const movedTo = (item) => (item.extra || []).map((l) => l.match(MOVED_RE)).find(Boolean) || null
 const fromLine = (from, recId) => `from: ${from.id} ${recId}${lifeOf(from) ? ` (${lifeOf(from)})` : ""}`
 const sameText = (a, b) => store.oneLine(a).toLowerCase() === store.oneLine(b).toLowerCase()
+// Two long items can have the same title and go on differently in their first note (where the
+// rest of a long text goes): those are two tasks.
+const sameStart = (a, b) => { const [x] = store.notesOf(a), [y] = store.notesOf(b); return !x || !y || sameText(x.text, y.text) }
 const union = (a = [], b = []) => [...a, ...b.filter((x) => !a.includes(x))]
 const key = (id) => String(id).toUpperCase()
 // Oldest first, so new IDs are handed out in the order the records were made (the files
@@ -92,12 +95,14 @@ export function planItems(from, prefix, src, dst) {
       map.set(key(s.id), was.id)
       continue
     }
-    const twin = !s.done && items.find((i) => !i.done && sameText(i.text, s.text))
+    const twin = !s.done && items.find((i) => !i.done && sameText(i.text, s.text) && sameStart(i, s))
     if (twin) {
       twin.extra = union(union(twin.extra, s.extra), [fromLine(from, s.id)])
       if (!twin.waiting && s.waiting) twin.waiting = s.waiting
       // Open work in either place is open work here; marked next in either, it stays next.
+      const wanted = s.mark === "next" && twin.mark !== "next"
       if (twin.mark === "idea" || (s.mark === "next" && !twin.mark)) twin.mark = s.mark === "next" && full() ? null : s.mark
+      if (wanted && twin.mark !== "next") unmarked.push(twin.id)
       if (s.added && (!twin.added || s.added < twin.added)) twin.added = s.added
       map.set(key(s.id), twin.id)
       dupes.push({ from: s.id, into: twin.id, text: s.text })

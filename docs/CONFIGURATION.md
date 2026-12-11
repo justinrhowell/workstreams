@@ -83,7 +83,7 @@ Your name as it appears in "waiting on", or a list of names (`["Dana", "DK"]`; t
 { "expireDays": 14 }
 ```
 
-How many days an unreviewed draft and an unassigned inbox session stay in their lists (14 when unset; 0: for good). After that a draft's summary is kept in the session's log, marked as not reviewed, and nothing it proposed is applied; an inbox session is only left out of the list (`ws inbox --all` shows it). Drafts lapse once a day in the background, or with `ws tidy` (`--dry-run` shows what would).
+How many days an unreviewed draft and an unassigned inbox session stay in their lists (14 when unset; 0: for good). After that nothing a draft proposed is applied, and its summary is kept in the session's log, marked as not reviewed (unless the session has notes of its own, or the draft was judged off-topic); an inbox session is only left out of the list (`ws inbox --all` shows it). Drafts lapse once a day in the background, or with `ws tidy` (`--dry-run` shows what would).
 
 ## Environment variables
 

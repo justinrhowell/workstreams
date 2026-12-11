@@ -339,7 +339,11 @@ const startedFile = (session) => {
 // starting it with `ws go` does. A later start (the session is resumed) doesn't undo that.
 async function recordStart(session, wsId, { named = false } = {}) {
   if (!session) return
-  if (!named && (await startRecord(session))?.named) return
+  if (!named && (await startRecord(session))?.named) {
+    // Still in use: the monthly sweep below goes by the file's age.
+    await fs.utimes(startedFile(session), new Date(), new Date()).catch(() => {})
+    return
+  }
   try {
     const file = startedFile(session)
     if (!file) return
@@ -527,11 +531,10 @@ async function captureSessionInner({ tool, session_id, transcript_path, cwd, rea
   // A person's filing stands: a session they refiled or assigned by hand stays where they put
   // it when it is resumed and ends again, unless it was started for a workstream (WS_ID).
   if (!match.named || wsId === typed) {
-    const byHand = (l) => l.session === session_id && HAND_FILED.includes(l.filed_by)
-    const put = (await store.listWorkstreams()).find((w) => w.status !== "archived" && w.logs.some(byHand))
-    if (put) { link = put.id; filedBy = put.logs.find(byHand).filed_by }
+    const put = await filedByHand(session_id)
+    if (put.ws) { link = put.ws; filedBy = put.filedBy }
     // Sent back to the inbox by hand: it stays there (ws inbox relink files it by its notes).
-    else backFrom = (await listInbox()).find((r) => r.session === session_id && r.refiled_from)?.refiled_from || null
+    else backFrom = put.backFrom || null
     if (backFrom) link = null
   }
   // The ignore list only silences sessions that no workstream claims.
@@ -640,10 +643,11 @@ const pick = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) 
 // `recent` is for the views people read: a row nobody assigned within `expireDays`
 // (config.json, 14) is left out. It stays on disk, where `ws find` and `ws inbox --all` find
 // it, and nothing is written, so machines that share the data can't disagree about it.
+// Within `expireDays` (0: always). A row without a readable date counts as recent.
+export const isRecent = (row, expireDays, now = Date.now()) => !expireDays || !(new Date(row.ended).getTime() < now - expireDays * 864e5)
 /** @param {{ broken?: { id: string, error: string }[], recent?: boolean }} [opts] */
 export async function listInbox({ broken, recent = false } = {}) {
   const { expireDays } = recent ? await loadConfig() : {}
-  const oldest = expireDays ? Date.now() - expireDays * 864e5 : null
   let files = []
   try { files = (await fs.readdir(INBOX_DIR)).filter((f) => f.endsWith(".md")).sort().reverse() } catch { return [] }
   const out = []
@@ -651,7 +655,7 @@ export async function listInbox({ broken, recent = false } = {}) {
     const file = path.join(INBOX_DIR, f)
     try {
       const { data } = parseMd(await fs.readFile(file, "utf-8"))
-      if (oldest !== null && new Date(data.ended).getTime() < oldest) continue
+      if (!isRecent(data, expireDays)) continue
       out.push({ file, ...data })
     } catch (e) {
       if (e.code === "ENOENT") continue // handled meanwhile
@@ -1093,6 +1097,15 @@ async function typedWorkstream(list, session) {
   const id = rec?.named ? store.mergedInto(list, rec.ws) || rec.ws : null
   return id && list.some((w) => w.id === id && w.status !== "archived") ? id : null
 }
+// Where a person put this session by hand (ws refile, ws inbox assign), if they did.
+async function filedByHand(session) {
+  if (!session) return {}
+  const byHand = (l) => l.session === session && HAND_FILED.includes(l.filed_by)
+  const put = (await store.listWorkstreams()).find((w) => w.status !== "archived" && w.logs.some(byHand))
+  if (put) return { ws: put.id, filedBy: put.logs.find(byHand).filed_by }
+  const back = (await listInbox()).find((r) => r.session === session && r.refiled_from)
+  return back ? { backFrom: back.refiled_from } : {}
+}
 const GO_RE = /^\s*\/?ws\s+go\s+([a-z0-9][a-z0-9-]*)\s*$/i
 const HOOK_CHARS = 9_000
 export async function promptContext({ prompt, cwd, session_id }) {
@@ -1107,10 +1120,17 @@ export async function promptContext({ prompt, cwd, session_id }) {
     const near = list.filter((x) => x.status !== "archived" && (x.id.includes(asked) || asked.includes(x.id) || parts.some((p) => x.id.split("-").includes(p)))).map((x) => x.id).slice(0, 6)
     return `[ws] The user typed "ws go ${asked}", but there is no workstream with that id.${near.length ? ` Close: ${near.join(", ")}. Ask which one they mean.` : " ws_list shows them all."}`
   }
-  if (w.status !== "archived") await recordStart(session_id, id, { named: true })
+  // Where the session itself is filed: a filing by hand stands, and nothing is filed under an
+  // archived workstream.
+  const put = await filedByHand(session_id)
+  const elsewhere = put.backFrom ? "the inbox" : put.ws && put.ws !== id ? put.ws : null
+  if (w.status !== "archived" && !elsewhere) await recordStart(session_id, id, { named: true })
+  const filed = elsewhere ? `This session was filed by hand (${elsewhere}) and stays there; the user can move it with \`ws refile\`.`
+    : w.status === "archived" ? `The session is not filed under it while it is archived: tell the user, who can bring it back with \`ws unarchive ${id}\`.`
+      : "This session is now filed under it."
   const here = canon(cwd || process.cwd()), home = w.cwd && path.isAbsolute(w.cwd) ? canon(w.cwd) : null
   const head = [
-    `[ws] The user typed "ws go ${asked}": pick up workstream "${id}" (${w.title})${id !== asked ? `, which ${asked} was merged into` : ""}${["active", "waiting"].includes(w.status) ? "" : `. It is ${w.status}`}. This session is now filed under it. Don't run \`ws go\` in the shell: it opens an editor and starts another session.`,
+    `[ws] The user typed "ws go ${asked}": pick up workstream "${id}" (${w.title})${id !== asked ? `, which ${asked} was merged into` : ""}${["active", "waiting"].includes(w.status) ? "" : `. It is ${w.status}`}. ${filed} Don't run \`ws go\` in the shell: it opens an editor and starts another session.`,
     home && !under(here, home) ? `Its project folder is ${store.tildify(w.cwd)}, not this session's folder: use that path.` : "",
   ].filter(Boolean).join(" ")
   const then = "Read what it points to, then say briefly where things stand and go on with what is marked next. If nothing is, suggest what to do first and ask."

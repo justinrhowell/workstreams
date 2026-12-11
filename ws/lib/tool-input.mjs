@@ -8,7 +8,7 @@ const ITEM_ID = /^[A-Z][A-Z0-9]*-\d+$/ // workstream ids are lowercase, so the t
 const ID_NAMES = ["workstream", "workstream_id", "ws", "name", "slug"]
 
 // Tools whose `id` is a workstream (ws_find has its own `ws`, the library tools their own `name`).
-const TAKES_ID = new Set(["ws_show", "ws_compose", "ws_item_add", "ws_item_close", "ws_item_edit", "ws_item_mark", "ws_item_move", "ws_decide", "ws_log", "ws_set_status", "ws_review", "ws_review_act"])
+const TAKES_ID = new Set(["ws_show", "ws_next", "ws_compose", "ws_item_add", "ws_item_close", "ws_item_edit", "ws_item_mark", "ws_item_move", "ws_decide", "ws_log", "ws_set_status", "ws_review", "ws_review_act"])
 const TAKES_ITEMS = new Set(["ws_show", "ws_item_close", "ws_item_mark"])
 const TAKES_ITEM = new Set(["ws_item_edit", "ws_item_move"])
 const OTHER_NAMES = {

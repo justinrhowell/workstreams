@@ -13,7 +13,7 @@
 // - the same new ID on both sides with different text: theirs keeps the ID (it was published
 //   first) and ours is renumbered to the next free one. The renumbering is reported.
 // Free text (notes, extra lines) is merged as a union, ours first.
-import { parseOpen, renderOpen, parseDecisions, renderDecisions, normalizeEol, oneLine, parseMd, stringifyMd } from "./store.mjs"
+import { parseOpen, renderOpen, parseDecisions, renderDecisions, normalizeEol, oneLine, parseMd, stringifyMd, NEXT_MAX } from "./store.mjs"
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const numOf = (id, sep) => Number(String(id).split(sep).pop())
@@ -122,6 +122,10 @@ export function mergeOpenText(baseText, oursText, theirsText) {
     }),
   })
   next = Math.max(next, ...records.map((i) => numOf(i.id, "-") + 1))
+  // Two machines can each mark items next up to the limit. The lowest IDs keep the mark, so
+  // every machine settles on the same ones; the others stay as plain open items.
+  const marked = records.filter((i) => !i.done && i.mark === "next").sort((x, y) => numOf(x.id, "-") - numOf(y.id, "-"))
+  for (const i of marked.slice(NEXT_MAX)) i.mark = null
   const title = titleOf(oursText, "Open items") || titleOf(theirsText, "Open items") || titleOf(baseText, "Open items")
   // Open items keep ours' order with theirs' new ones after; renderOpen splits open/closed.
   return { text: renderOpen({ next, items: records, notes: unionLines(o.notes, t.notes) }, title), renames }

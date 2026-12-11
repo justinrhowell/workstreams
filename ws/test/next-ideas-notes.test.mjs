@@ -391,3 +391,54 @@ test("a refile after a typed `ws go` is the later word when the session resumes"
   assert.equal(ws(["refile", session, "big"]).code, 0)
   assert.doesNotMatch(await capture.startContext({ cwd, session_id: session }), /acme-site/)
 })
+
+test("typing `ws go` says where the session really is: filed by hand, or an archived target", async () => {
+  const cwd = path.join(tmp, "other"), session = "77777777-0000-4000-8000-000000000003" // refiled to big above
+  assert.match(await capture.promptContext({ prompt: "ws go acme-site", cwd, session_id: session }), /filed by hand \(big\) and stays there/)
+  assert.doesNotMatch(await capture.startContext({ cwd, session_id: session }), /acme-site/)
+  await store.createWorkstream("shelf", { title: "Shelf", cwd, prefix: "SH" })
+  await store.archiveWorkstream("shelf")
+  const c = await capture.promptContext({ prompt: "ws go shelf", cwd, session_id: "55555555-0000-4000-8000-000000000001" })
+  assert.match(c, /not filed under it while it is archived/)
+  assert.doesNotMatch(c, /now filed under it/)
+})
+
+test("a resumed session keeps its typed workstream past the monthly sweep", async () => {
+  const session = "55555555-0000-4000-8000-000000000002", cwd = path.join(tmp, "other")
+  await capture.promptContext({ prompt: "ws go acme-site", cwd, session_id: session })
+  const dir = path.join(store.ROOT, "queue", "started")
+  const file = path.join(dir, (await Promise.all((await fs.readdir(dir)).map(async (f) => [f, await fs.readFile(path.join(dir, f), "utf-8")]))).find(([, t]) => t.includes(session))[0])
+  const old = new Date(Date.now() - 29 * 864e5)
+  await fs.utimes(file, old, old)
+  await capture.startContext({ cwd, session_id: session })
+  assert.ok(Date.now() - (await fs.stat(file)).mtimeMs < 6e4)
+})
+
+test("long items that only start alike stay two tasks when moved", async () => {
+  const start = "Publish the pricing page after the last check of the copy and figures. ".repeat(2).trim()
+  await store.addItem("acme-site", `${start} ${"Then tell the wholesale customers about it by mail. ".repeat(3)}`)
+  const b = await store.addItem("other", `${start} ${"Then remove the old shop pages and their redirects. ".repeat(3)}`)
+  const { moveItem } = await import("../lib/combine.mjs")
+  assert.equal((await moveItem("other", b.id, "acme-site")).joined, false)
+})
+
+test("sync: two machines marking three each settle on the same three", () => {
+  const side = (w) => `# Open items: T\n<!-- next: 4 -->\n\n${[1, 2, 3].map((n) => `- [ ] T-${n} ${w} ${n}\n  mark: next\n`).join("")}`
+  const { items } = store.parseOpen(mergeOpenText("# Open items: T\n<!-- next: 1 -->\n\n", side("ours"), side("theirs")).text)
+  assert.equal(items.length, 6)
+  assert.deepEqual(items.filter((i) => i.mark === "next").map((i) => i.id).sort(), ["T-1", "T-2", "T-3"])
+})
+
+test("a search hit that only a lapsed draft explains says so, and one unreadable log doesn't stop the rest", async () => {
+  const hit = (await search("walrus")).results.find((r) => r.kind === "log")
+  assert.equal(hit.unreviewed, true)
+  assert.match(ws(["find", "walrus"]).out, /lapsed draft: not reviewed, not applied/)
+  const bad = await draft("acme-site", "44444444-0000-4000-8000-000000000001")
+  const good = await draft("other", "44444444-0000-4000-8000-000000000002")
+  await fs.rm(bad.logFile); await fs.mkdir(bad.logFile)
+  const out = await summarize.expireDrafts({ days: 14 })
+  assert.ok(out.some((r) => r.error) && !existsSync(good.file) && existsSync(bad.file))
+  await fs.rm(bad.logFile, { recursive: true })
+  assert.equal(store.lapsedSummary({ summary: "", unreviewed_summary: "x" }), "x")
+  assert.deepEqual(fixToolInput("ws_next", { workstream: "a" }), { id: "a" })
+})

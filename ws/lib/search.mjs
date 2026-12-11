@@ -83,8 +83,10 @@ async function records({ ws, kinds }) {
     }
     if (want("log")) {
       for (const l of w.logs) {
+        // What a lapsed draft left is searchable, and a hit that needs it says so.
+        const real = join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added)
         out.push({ ...base, kind: "log", id: path.basename(l.file, ".md"), state: "logged", session: l.session || null, tool: l.tool || "",
-          main: join(l.title, l.summary), body: join(l.title, l.summary, l.cwd, l.files_touched, l.closed, l.added, l.unreviewed_summary, l.draft_expired?.add, l.draft_expired?.decide), date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
+          main: join(l.title, l.summary), body: join(real, l.unreviewed_summary, l.draft_expired?.add, l.draft_expired?.decide), realLength: real.length, date: l.ended ? String(l.ended) : null, title: l.title || firstLine(l.summary), titled: Boolean(l.title) })
       }
     }
   }
@@ -120,7 +122,8 @@ export async function search(query, { ws, kinds, current = false, limit = 50 } =
     .map((r) => ({ r, s: score(r, terms, phrase, tests) }))
     .sort((a, b) => b.s - a.s || String(b.r.date || "").localeCompare(String(a.r.date || "")))
   const results = hits.slice(0, Math.max(1, Number(limit) || 50)).map(({ r }) => {
-    const { main, body, titled, ...rest } = r
+    const { main, body, titled, realLength, ...rest } = r
+    if (r.kind === "log") rest.unreviewed = !tests.every((m) => m(body.slice(0, realLength).toLowerCase()))
     // A session without a title is shown by its matching excerpt alone.
     if (r.kind === "log" && !titled) return { ...rest, text: snippet(body, terms), snippet: null }
     const mainHit = tests.every((m) => m(main.toLowerCase()))
@@ -148,7 +151,7 @@ export function formatResult(r) {
     // An item that `ws item move` took elsewhere says where, so the old ID leads to the new one.
     item: r.state === "closed" ? (moved ? `[item moved to ${moved[1]} as ${moved[2]}${r.date ? ` ${r.date}` : ""}]` : `[closed item${r.date ? ` ${r.date}` : ""}]`) : `[${r.mark === "idea" ? "idea, not open work" : r.mark === "next" ? "open item, next" : "open item"}${r.waiting ? `, waiting on ${r.waiting}` : ""}]`,
     decision: r.state === "superseded" ? `[superseded decision${r.superseded_by ? ` → ${r.superseded_by}` : ""}]` : `[decision${day ? ` ${day}` : ""}]`,
-    log: `[session ${day}${r.tool ? ` ${r.tool}` : ""}]`,
+    log: `[session ${day}${r.tool ? ` ${r.tool}` : ""}${r.unreviewed ? ", from a lapsed draft: not reviewed, not applied" : ""}]`,
     inbox: `[inbox session ${day}${r.tool ? ` ${r.tool}` : ""}]`,
   }[r.kind]
   const where = r.ws ? `${r.ws}${r.wsStatus && !["active", "waiting"].includes(r.wsStatus) && r.kind !== "workstream" ? ` (${r.wsStatus})` : ""}` : "inbox"

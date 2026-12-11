@@ -627,8 +627,7 @@ test("two machines lapse the same draft and still sync: only the one that ran th
   const logRel = "ws/site/log/2026-01-01_s.md"
   await fs.mkdir(path.join(a.root, "ws/site/log"), { recursive: true })
   await fs.writeFile(path.join(a.root, logRel), `---\nsession: ${session}\ntool: claude\nended: '2026-01-01T00:00:00.000Z'\nsource: hook\nhost: lap-a\n---\n\n(auto) no notes\n`)
-  const { proposalsDir, ROOT } = await import(STORE)
-  const dir = path.relative(ROOT, proposalsDir("site"))
+  const dir = "proposals/site"
   await fs.mkdir(path.join(a.root, dir), { recursive: true })
   await fs.writeFile(path.join(a.root, dir, "d.md"), `---\nws: site\nsession: ${session}\ntool: claude\nlog: 2026-01-01_s.md\nmodel: m\ncreated: '2026-01-01T00:00:00.000Z'\nclose: []\nadd: []\nunverified: []\ndecide: []\n---\n\nMoved the host.\n`)
   a.okWs("sync")

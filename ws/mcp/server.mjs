@@ -14,6 +14,7 @@ import { compose } from "../lib/compose.mjs"
 import * as capture from "../lib/capture.mjs"
 import { search, formatResult, KINDS } from "../lib/search.mjs"
 import { waitingItems, markedItems, ageOf } from "../lib/waiting.mjs"
+import { loadConfig } from "../lib/config.mjs"
 import { fixToolInput } from "../lib/tool-input.mjs"
 import * as summarize from "../lib/summarize.mjs"
 import * as groups from "../lib/groups.mjs"
@@ -159,7 +160,7 @@ server.registerTool(
       ideas.length ? `Ideas (${ideas.length}, not agreed to, not open work):\n${(full ? ideas : ideas.slice(0, 5)).map(line).join("\n")}${!full && ideas.length > 5 ? `\n… ${ideas.length - 5} more (ws_next with ideas: true)` : ""}` : null,
       decided.length ? `Decided:\n${decided.map((d) => `- ${d.id} ${short(d.text, 240)}${d.why ? ` (why: ${short(d.why, 120)})` : ""}${d.rejected ? ` (rejected: ${short(d.rejected, 80)})` : ""}`).join("\n")}` : null,
       closed.length ? `Recently closed:\n${closed.map((i) => `- ${i.id} ${short(i.text, 120)} (closed ${i.closed})`).join("\n")}` : null,
-      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${store.lapsedSummary(l) ? "(model summary, not reviewed) " : ""}${short(String(store.lapsedSummary(l) || l.summary).split("\n")[0], 280)}`).join("\n")}` : null,
+      w.logs.length ? `Recent sessions:\n${w.logs.slice(-5).map((l) => `- ${String(l.ended || "").slice(0, 10)} ${l.tool || ""}: ${store.lapsedSummary(l) ? "(model summary, not reviewed) " : ""}${full ? store.lapsedSummary(l) || l.summary : cut(String(store.lapsedSummary(l) || l.summary).split("\n")[0], 280)}`).join("\n")}` : null,
       `Sources: ${w.sources.map((s) => store.tildify(s.path)).join(", ") || "(none)"}`,
     ].filter(Boolean).join("\n\n"))
   }),
@@ -218,7 +219,7 @@ server.registerTool(
     return text(groups.map((g) =>
       `${g.name}${g.me ? " (the user)" : ""}: ${g.items.length} open\n` +
       g.items.slice(0, most).map((i) => `- ${i.ws} ${i.id} ${i.title}${i.added ? ` (added ${i.added}, ${ageOf(i.added)})` : ""}`).join("\n") +
-      (g.items.length > most ? `\n… ${g.items.length - most} more (limit: ${Math.min(500, g.items.length)} lists them all)` : "")).join("\n\n"))
+      (g.items.length > most ? `\n… ${g.items.length - most} more (${g.items.length <= 500 ? `limit: ${g.items.length}` : "`ws waiting --json`"} lists them all)` : "")).join("\n\n"))
   }),
 )
 
@@ -458,8 +459,10 @@ server.registerTool(
     inputSchema: {},
   },
   safe(async () => {
-    const rows = await capture.listInbox({ recent: true })
-    const older = (await capture.listInbox()).length - rows.length
+    const { expireDays } = await loadConfig()
+    const every = await capture.listInbox()
+    const rows = every.filter((r) => capture.isRecent(r, expireDays))
+    const older = every.length - rows.length
     const left = older ? `\n(${older} older session${older === 1 ? "" : "s"} not listed: ws inbox --all, or ws_find with kinds ["inbox"])` : ""
     if (!rows.length) return text(`Inbox empty.${left}`)
     return text(rows.map((r, i) =>

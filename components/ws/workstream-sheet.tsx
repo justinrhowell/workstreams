@@ -344,7 +344,7 @@ function ItemRow({ i, busy, act }: { i: ItemView; busy: boolean; act: (body: Rec
             className="flex gap-2"
             onSubmit={(e) => {
               e.preventDefault()
-              if (note.trim()) act({ action: "edit", item: i.id, note: note.trim() }, "Note added").then((ok) => { if (ok) setNote("") })
+              if (note.trim()) act({ action: "edit", item: i.id, note: note.trim() }, "Note added").then((ok) => { if (ok) setNote((now) => (now === note ? "" : now)) }) // keep what was typed meanwhile
             }}
           >
             <Input className="h-7 text-xs" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" aria-label={`Add a note to ${i.id}`} />

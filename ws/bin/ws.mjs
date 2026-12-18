@@ -478,7 +478,8 @@ async function cmdGo(id) {
     const fresh = plan?.session && !plan.skipped && plan.ageH != null && plan.ageH < RESUME_WINDOW_H
     // A session resumed from another folder carries on there, so start it where it was working.
     if (fresh) { resumeId = plan.session; cwd = plan.cwd }
-    else if (plan && !plan.session) console.error(dim(`No ${t} session of ${id} has a transcript on this machine; starting fresh.`))
+    else if (plan && !plan.session) console.error(dim(`None of ${id}'s last ${plan.skipped.looked} ${t} sessions has a transcript on this machine; starting fresh.`))
+    else if (plan?.skipped) console.error(dim(`The newest ${t} session ran elsewhere (no transcript here); starting fresh. (\`ws resume ${id}\` offers the older one from ${fmtAge(plan.ageH ?? 0)} ago.)`))
     else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.${plan?.session ? ` (\`ws resume ${id}\` reopens the one from ${fmtAge(plan.ageH ?? 0)} ago.)` : ""}`))
   }
   const argv = launchArgv(t, edited, { resumeId, title: ws.title })
@@ -494,9 +495,10 @@ async function cmdResume(id) {
   const plan = await resumePlan(ws, tool)
   if (!plan) die(`${id} has no logged ${tool ? `${tool} ` : ""}session to resume. Start one with \`ws go ${id}\`.`)
   const where = (k) => `${k.session.slice(0, 8)}${k.host ? ` ran on ${k.host}` : ""}${k.ended ? ` (${fmtAge((Date.now() - Date.parse(k.ended)) / 36e5)} ago)` : ""}`
-  if (!plan.session) die(`${id}'s last session ${where(plan.skipped)} has no transcript on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
+  if (!plan.session) die(`${plan.skipped.looked === 1 ? `${id}'s last session ${where(plan.skipped)} has` : `None of ${id}'s last ${plan.skipped.looked} sessions (newest ${where(plan.skipped)}) has`} no transcript on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
   if (plan.skipped) {
-    console.error(`  The newest session ${where(plan.skipped)} has no transcript here; the one before it can be resumed, without that session's work in its history.`)
+    const n = plan.skipped.count
+    console.error(`  ${n === 1 ? `The newest session ${where(plan.skipped)} has` : `The newest ${n} sessions (latest ${where(plan.skipped)}) have`} no transcript here. ${plan.session.slice(0, 8)} can be resumed, without ${n === 1 ? "that session's" : "their"} work in its history.`)
     if (process.stdin.isTTY && !opt.print) {
       const a = await ask("  Resume the older one? [y/N] (no: start fresh with ws go) ")
       if (!/^y/i.test(a)) return cmdGo(id)

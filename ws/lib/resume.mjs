@@ -11,6 +11,8 @@ import { findTranscript } from "./summarize.mjs"
 export const STALE_H = 12
 export const BIG_BYTES = 50 * 1024 * 1024
 const TAIL_BYTES = 512 * 1024
+// How many of the newest sessions are looked up for a transcript on this machine.
+export const SCAN_SESSIONS = 10
 
 // The latest logged session of the workstream, for `tool` when given. Logs written before
 // ws recorded the tool are Claude's.
@@ -82,19 +84,23 @@ export function launchDir(dir, transcript) {
   }
 }
 
+// The size on disk; null for a compressed transcript, whose size says little about its length.
 export function transcriptBytes(transcript) {
-  try { return transcript ? statSync(expand(String(transcript))).size : null } catch { return null }
+  if (!transcript || /\.(zst|gz)$/.test(String(transcript))) return null
+  try { return statSync(expand(String(transcript))).size } catch { return null }
 }
 
 // The session's transcript on this machine, or null: one logged on another machine, or cleaned
 // up, can't be resumed here. Notes written mid-session (/park) don't record the path, so it is
 // looked up by session id; a Codex transcript may since be compressed or archived.
-export async function localTranscript(l) {
-  if (l.transcript) {
+export async function localTranscript(notes) {
+  // Any of the session's notes may carry the path (one parked mid-session doesn't).
+  for (const l of [...notes].reverse()) {
+    if (!l.transcript) continue
     const f = await resolveTranscript(expand(String(l.transcript)))
     if (f) return f
   }
-  return findTranscript(l.tool || "claude", l.session)
+  return findTranscript(notes[0].tool || "claude", notes[0].session)
 }
 
 // Everything a resume needs, or null when the workstream has no logged session. `session` is
@@ -103,27 +109,26 @@ export async function resumePlan(ws, tool) {
   const logs = (ws.logs || []).filter((l) => l.session && (!tool || (l.tool || "claude") === tool))
   const newest = logs.at(-1)
   if (!newest) return null
-  let log = null, transcript = null
-  const seen = new Set()
-  for (const l of [...logs].reverse()) {
-    if (seen.has(l.session)) continue
-    seen.add(l.session)
-    if (seen.size > 10) break // older than that isn't worth the lookups
-    if ((transcript = await localTranscript(l))) { log = l; break }
+  // Sessions newest first, each with all its notes (a session parked several times has several).
+  const order = [...new Set([...logs].reverse().map((l) => l.session))]
+  let log = null, transcript = null, passed = 0
+  for (const s of order.slice(0, SCAN_SESSIONS)) {
+    const notes = logs.filter((l) => l.session === s)
+    if ((transcript = await localTranscript(notes))) { log = notes.at(-1); break }
+    passed++
   }
-  const skipped = log && log.session === newest.session ? null : { session: newest.session, host: newest.host || null, ended: newest.ended }
+  const skipped = passed ? { session: newest.session, host: newest.host || null, ended: newest.ended, count: passed, looked: Math.min(order.length, SCAN_SESSIONS) } : null
   if (!log) return { session: null, skipped }
-  // The newest note of the chosen session (a session parked several times has several).
-  log = logs.filter((l) => l.session === log.session).at(-1)
   const t = log.tool || "claude"
   const home = ws.cwd ? expand(ws.cwd) : null
   // The shell wanders into subfolders during a session; anywhere inside the workstream's folder
   // resumes from that folder, as `ws go` starts there. A folder outside it is where the session
   // really ran (started or resumed elsewhere), so it stays.
-  const settle = (dir) => (dir && home && (dir === home || dir.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) ? home : dir)
+  // Codex records the folder it was started in, not a wandering shell, so only Claude's settle.
+  const settle = (dir) => (t === "claude" && dir && home && (dir === home || dir.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) ? home : dir)
   const last = await lastCwd(transcript)
   const launched = launchDir(last, transcript)
-  // A matched launch folder is exact; anything else (Codex, a session resumed elsewhere) settles.
+  // A matched launch folder is exact; a Claude session resumed elsewhere settles.
   const fromTranscript = launched || settle(last)
   const logged = log.cwd && existsSync(expand(log.cwd)) ? settle(expand(log.cwd)) : null
   const cwd = fromTranscript || logged || home || process.cwd()

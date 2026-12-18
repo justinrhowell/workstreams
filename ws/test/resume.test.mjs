@@ -203,3 +203,38 @@ test("a note written mid-session (no transcript path) finds the transcript by se
   assert.equal(p.session, "88888888-bbbb")
   assert.equal(p.cwd, launchedFrom) // the launch folder, not the subfolder the shell was in
 })
+
+test("Codex review r2: a session's older note with the path, Codex folders kept, counts in messages, compressed size", async () => {
+  // F06: the newest note has no path; an older note of the same session does.
+  await store.createWorkstream("r2a", { title: "R2a", cwd: home })
+  await store.appendLog("r2a", { session: "99999999-1111", tool: "claude", transcript: tr, ended: hoursAgo(3), summary: "Early." })
+  await store.appendLog("r2a", { session: "99999999-1111", tool: "claude", ended: hoursAgo(1), summary: "Parked later." })
+  let p = await resumePlan(await store.getWorkstream("r2a"))
+  assert.equal(p.session, "99999999-1111")
+  assert.equal(p.skipped, null)
+  assert.equal(p.summary, "Parked later.")
+  // F04: a Codex session in a subfolder of the workstream keeps that subfolder.
+  const sub = path.join(home, "pkg")
+  await fs.mkdir(sub, { recursive: true })
+  const cx = path.join(tmp, "cx.jsonl")
+  await fs.writeFile(cx, JSON.stringify({ type: "turn_context", payload: { cwd: sub } }) + "\n")
+  await store.createWorkstream("r2b", { title: "R2b", cwd: home })
+  await store.appendLog("r2b", { session: "aaaaaaaa-2222", tool: "codex", transcript: cx, ended: hoursAgo(1), summary: "Codex." })
+  assert.equal((await resumePlan(await store.getWorkstream("r2b"))).cwd, sub)
+  // F05/F07/C1: two newer sessions elsewhere; the messages count them and don't contradict.
+  await store.createWorkstream("r2c", { title: "R2c", cwd: home })
+  await store.appendLog("r2c", { session: "bbbbbbbb-3333", tool: "claude", transcript: tr, ended: hoursAgo(3), summary: "Here." })
+  for (const [s, h] of [["cccccccc-4444", 2], ["dddddddd-5555", 1]]) await store.appendLog("r2c", { session: s, tool: "claude", transcript: path.join(tmp, `${s}.jsonl`), host: "spark", ended: hoursAgo(h), summary: "There." })
+  p = await resumePlan(await store.getWorkstream("r2c"))
+  assert.equal(p.skipped.count, 2)
+  const r = ws(["resume", "r2c", "--print"])
+  assert.match(r.stderr, /The newest 2 sessions \(latest dddddddd ran on spark .*\) have no transcript here\. bbbbbbbb can be resumed/)
+  const addLine = path.join(tmp, "add-line.mjs")
+  const g = ws(["go", "r2c", "--resume"], { env: { EDITOR: `"${process.execPath}" "${addLine}"` } })
+  assert.match(g.stderr, /newest claude session ran elsewhere .*starting fresh\. \(`ws resume r2c` offers the older one/)
+  assert.doesNotMatch(g.stderr, /in the last 12h/)
+  // C2: a compressed transcript's size isn't used for the size hint.
+  const { transcriptBytes } = await import("../lib/resume.mjs")
+  const z = path.join(tmp, "big.jsonl.zst"); await fs.writeFile(z, "x")
+  assert.equal(transcriptBytes(z), null)
+})

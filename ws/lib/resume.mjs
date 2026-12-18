@@ -84,10 +84,19 @@ export function transcriptBytes(transcript) {
   try { return transcript ? statSync(expand(String(transcript))).size : null } catch { return null }
 }
 
-// Everything a resume needs, or null when the workstream has no logged session for the tool.
+// Whether this machine has the session's transcript: one logged on another machine, or one
+// whose transcript was cleaned up, can't be resumed here.
+export const isLocal = (l) => !!l.transcript && existsSync(expand(String(l.transcript)))
+
+// Everything a resume needs, or null when there is no session to resume here. `skipped` is the
+// newest session when it can't be resumed on this machine (a later one was taken instead, or
+// none was).
 export async function resumePlan(ws, tool) {
-  const log = lastSession(ws.logs || [], tool)
-  if (!log) return null
+  const newest = lastSession(ws.logs || [], tool)
+  if (!newest) return null
+  const log = isLocal(newest) ? newest : lastSession((ws.logs || []).filter(isLocal), tool)
+  const skipped = log === newest ? null : { session: newest.session, host: newest.host || null, ended: newest.ended }
+  if (!log) return { session: null, skipped }
   const t = log.tool || "claude"
   const home = ws.cwd ? expand(ws.cwd) : null
   // The shell wanders into subfolders during a session; anywhere inside the workstream's folder
@@ -106,7 +115,7 @@ export async function resumePlan(ws, tool) {
   const why = []
   if (ageH != null && ageH >= STALE_H) why.push(`last worked on ${fmtAge(ageH)} ago`)
   if (bytes != null && bytes >= BIG_BYTES) why.push(`its transcript is ${fmtBytes(bytes)}`)
-  return { session: log.session, tool: t, cwd, cwdFrom: fromTranscript ? "transcript" : logged ? "log" : "workstream", ageH, bytes, summary: log.summary || "", freshHint: why }
+  return { session: log.session, tool: t, cwd, cwdFrom: fromTranscript ? "transcript" : logged ? "log" : "workstream", ageH, bytes, summary: log.summary || "", freshHint: why, skipped }
 }
 
 // The command line that reopens a session as it was, with no new prompt: the SessionStart hook

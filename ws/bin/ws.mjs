@@ -475,10 +475,10 @@ async function cmdGo(id) {
   let cwd = ws.cwd || process.cwd()
   if (opt.resume) {
     const plan = await resumePlan(ws, t)
-    const fresh = plan && plan.ageH != null && plan.ageH < RESUME_WINDOW_H
+    const fresh = plan?.session && !plan.skipped && plan.ageH != null && plan.ageH < RESUME_WINDOW_H
     // A session resumed from another folder carries on there, so start it where it was working.
     if (fresh) { resumeId = plan.session; cwd = plan.cwd }
-    else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.${plan ? ` (\`ws resume ${id}\` reopens the one from ${fmtAge(plan.ageH ?? 0)} ago.)` : ""}`))
+    else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.${plan?.session ? ` (\`ws resume ${id}\` reopens the one from ${fmtAge(plan.ageH ?? 0)} ago.)` : ""}`))
   }
   const argv = launchArgv(t, edited, { resumeId, title: ws.title })
   console.error(dim(`→ ${t}${resumeId ? ` (resume ${resumeId.slice(0, 8)})` : ""} in ${store.tildify(cwd)}`))
@@ -492,6 +492,15 @@ async function cmdResume(id) {
   const ws = await store.getWorkstream(id)
   const plan = await resumePlan(ws, tool)
   if (!plan) die(`${id} has no logged ${tool ? `${tool} ` : ""}session to resume. Start one with \`ws go ${id}\`.`)
+  const where = (k) => `${k.session.slice(0, 8)}${k.host ? ` ran on ${k.host}` : ""}${k.ended ? ` (${fmtAge((Date.now() - Date.parse(k.ended)) / 36e5)} ago)` : ""}`
+  if (!plan.session) die(`${id}'s last session ${where(plan.skipped)} has no transcript on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
+  if (plan.skipped) {
+    console.error(`  The newest session ${where(plan.skipped)} has no transcript here; the one before it can be resumed, without that session's work in its history.`)
+    if (process.stdin.isTTY && !opt.print) {
+      const a = await ask("  Resume the older one? [y/N] (no: start fresh with ws go) ")
+      if (!/^y/i.test(a)) return cmdGo(id)
+    }
+  }
   if (!LAUNCHABLE.includes(plan.tool)) die(`ws resume can't launch ${plan.tool}.`)
   const argv = resumeArgv(plan.tool, plan.session)
   const first = String(plan.summary).split(/(?<=[.!?])\s/)[0]

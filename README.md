@@ -31,6 +31,7 @@ Then create a workstream for a project folder and start working:
 ws new site --title "Acme site rebuild" --cwd ~/code/acme-site
 ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
+ws resume site        # later: reopen the last session as it was, in the folder it was working in
 ```
 
 Already in a Claude Code session? Type `ws go site` as a message: it loads the same resume prompt and files the session under that workstream.

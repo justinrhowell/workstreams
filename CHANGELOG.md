@@ -2,6 +2,15 @@
 
 All notable changes to ws. Versions follow [semantic versioning](https://semver.org); until 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Added
+- **`ws resume <id>`** reopens the workstream's last session as it was, however long ago it ended, for the park, exit, resume way of working. It starts in the folder the session was last working in (from its transcript), shows how old and how big it is with the first sentence of its last note, and when it is 12 hours old or its transcript is 50 MB or more, says `ws go <id>` would start fresh from the parked state and asks before resuming. `--print` shows the command instead of running it.
+- `/park` ends with both commands: `ws resume <id>` for this session and `ws go <id>` for a fresh start.
+
+### Changed
+- `ws go --resume` starts the session in the folder it was last working in instead of the workstream's folder, and when the last session is older than 12 hours, names `ws resume <id>` to reopen it.
+
 ## 0.8.0 — 2026-12-11
 
 Open items that say what to do next, sessions you can tie to a workstream by typing `ws go <id>` in chat, and a prompt library.

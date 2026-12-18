@@ -19,6 +19,7 @@ import { platformProblem, isWsl } from "../lib/platform.mjs"
 import * as sync from "../lib/sync.mjs"
 import { waitingItems, markedItems, ageOf } from "../lib/waiting.mjs"
 import * as groups from "../lib/groups.mjs"
+import { resumePlan, resumeArgv, fmtAge, fmtBytes } from "../lib/resume.mjs"
 import { mergeWorkstream, describeMerge, moveItem } from "../lib/combine.mjs"
 // The prompt library (lib/library.mjs) loads node:sqlite, so it is imported only by `ws library`.
 const library = () => import("../lib/library.mjs")
@@ -44,6 +45,11 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
                                    print the resume prompt and copy it to the clipboard
   ws go <id> [--claude|--codex|--gemini] [--resume]
                                    edit the prompt (fill the input slot), then launch in cwd
+                                   (--resume: the last session if it ended in the last 12h, with the prompt added)
+  ws resume <id> [--claude|--codex|--gemini] [--print]
+                                   reopen the workstream's last session as it was, however old, in the folder it
+                                   runs from; says when a fresh ws go would serve better.
+                                   --print shows the command instead of running it
   ws procedures [NAME] [--json]    the procedures (reusable instructions any workstream can name); NAME prints one
   ws go --procedure NAME [var=value…] [--claude|--codex|--gemini]
   ws prompt --procedure NAME [var=value…] [--no-copy]
@@ -140,7 +146,7 @@ const { values: opt, positionals: args } = parseArgs({
     "dry-run": { type: "boolean" }, "no-link": { type: "boolean" }, "no-hooks": { type: "boolean" }, "no-mcp": { type: "boolean" }, "no-skill": { type: "boolean" },
     wait: { type: "string" }, me: { type: "boolean" },
     ungrouped: { type: "boolean" }, flat: { type: "boolean" }, "across-shares": { type: "boolean" },
-    procedure: { type: "string" },
+    procedure: { type: "string" }, print: { type: "boolean" },
     tag: { type: "string" }, description: { type: "string" }, file: { type: "string" },
     length: { type: "string" }, require: { type: "string", multiple: true }, input: { type: "string", multiple: true },
     draft: { type: "boolean" }, release: { type: "boolean" }, hash: { type: "string" }, run: { type: "string" }, use: { type: "string" },
@@ -454,6 +460,7 @@ async function cmdPromptProcedure(rest) {
 }
 
 async function cmdGo(id) {
+  if (opt.print) die(`--print goes with \`ws resume\`, not \`ws go\`.`)
   const tool = toolOpt()
   const { ws, tool: t, text } = await compose(id, { tool, inline: opt.inline })
   if (!LAUNCHABLE.includes(t)) die(`ws go can't launch ${t} yet. Run \`ws prompt ${id} --tool ${t}\` and paste the prompt, or use --tool claude|codex|gemini.`)
@@ -466,17 +473,63 @@ async function cmdGo(id) {
   }
 
   let resumeId = null
+  let cwd = ws.cwd || process.cwd()
   if (opt.resume) {
-    const last = [...ws.logs].reverse().find((l) => l.session && (l.tool || "claude") === t)
-    const fresh = last && Date.now() - new Date(last.ended).getTime() < RESUME_WINDOW_H * 36e5
-    if (fresh) resumeId = last.session
-    else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.`))
+    const plan = await resumePlan(ws, t)
+    const fresh = plan?.session && !plan.skipped && plan.ageH != null && plan.ageH < RESUME_WINDOW_H
+    // A session resumed from another folder carries on there, so start it where it was working.
+    if (fresh) { resumeId = plan.session; cwd = plan.cwd }
+    else if (plan && !plan.session) console.error(dim(`None of ${id}'s last ${plan.skipped.looked} ${t} sessions has a transcript on this machine; starting fresh.`))
+    else if (plan?.skipped) console.error(dim(`The newest ${t} session ran elsewhere (no transcript here); starting fresh. (\`ws resume ${id}\` offers the older one from ${fmtAge(plan.ageH ?? 0)} ago.)`))
+    else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.${plan?.session ? ` (\`ws resume ${id}\` reopens the one from ${fmtAge(plan.ageH ?? 0)} ago.)` : ""}`))
   }
   const argv = launchArgv(t, edited, { resumeId, title: ws.title })
-  const cwd = ws.cwd || process.cwd()
   console.error(dim(`→ ${t}${resumeId ? ` (resume ${resumeId.slice(0, 8)})` : ""} in ${store.tildify(cwd)}`))
   launch(t, argv, cwd, { ...process.env, WS_ID: id })
 }
+
+// The workstream's last session, reopened as it was. No prompt is added: the SessionStart hook
+// gives it the current open items, which other sessions may have changed since.
+async function cmdResume(id) {
+  const tool = toolOpt()
+  const ws = await store.getWorkstream(id)
+  const plan = await resumePlan(ws, tool)
+  if (!plan) die(`${id} has no logged ${tool ? `${tool} ` : ""}session to resume. Start one with \`ws go ${id}\`.`)
+  const where = (k) => `${k.session.slice(0, 8)}${k.host ? ` ran on ${k.host}` : ""}${k.ended ? ` (${fmtAge((Date.now() - Date.parse(k.ended)) / 36e5)} ago)` : ""}`
+  if (!plan.session) {
+    const k = plan.skipped
+    die(`${k.looked === 1 ? `${id}'s last session ${where(k)} has no transcript` : `None of ${id}'s last ${k.looked} sessions (newest ${where(k)}) has a transcript`} on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
+  }
+  if (plan.skipped) {
+    const n = plan.skipped.count
+    console.error(`  ${n === 1 ? `The newest session ${where(plan.skipped)} has` : `The newest ${n} sessions (latest ${where(plan.skipped)}) have`} no transcript here. ${plan.session.slice(0, 8)} can be resumed, without ${n === 1 ? "that session's" : "their"} work in its history.`)
+    if (process.stdin.isTTY && !opt.print) {
+      const a = await ask("  Resume the older one? [y/N] (no: start fresh with ws go) ")
+      if (!/^y/i.test(a)) return cmdGo(id)
+    }
+  }
+  if (!LAUNCHABLE.includes(plan.tool)) die(`ws resume can't launch ${plan.tool}.`)
+  const argv = resumeArgv(plan.tool, plan.session)
+  const first = String(plan.summary).split(/(?<=[.!?])\s/)[0]
+  const facts = [plan.ageH != null ? `${fmtAge(plan.ageH)} ago` : null, plan.bytes != null ? fmtBytes(plan.bytes) : null].filter(Boolean).join(", ")
+  if (opt.print) {
+    console.log(`cd ${shq(plan.cwd)} && WS_ID=${id} ${plan.tool} ${argv.map(shq).join(" ")}`)
+    return
+  }
+  console.error(dim(`→ resume ${plan.tool} ${plan.session.slice(0, 8)}${facts ? ` (${facts})` : ""} in ${store.tildify(plan.cwd)}`))
+  if (first) console.error(dim(`  last: ${first.length > 140 ? first.slice(0, 137) + "…" : first}`))
+  if (plan.freshHint.length) {
+    console.error(`  ${plan.freshHint.join(" and ")}: \`ws go ${id}\` starts fresh from the parked state, usually faster and cheaper.`)
+    if (process.stdin.isTTY) {
+      const a = await ask("  Resume anyway? [Y/n] ")
+      if (/^n/i.test(a)) return cmdGo(id)
+    }
+  }
+  launch(plan.tool, argv, plan.cwd, { ...process.env, WS_ID: id })
+}
+
+// A shell word, quoted only when it needs to be.
+const shq = (s) => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${String(s).replace(/'/g, "'\\''")}'`)
 
 async function cmdPick() {
   const shown = await cmdLs()
@@ -1622,6 +1675,7 @@ const ONLY = {
   procedure: ["json", "help"],
   library: [...new Set(Object.values(LIB_OPTS).flat())],
   lib: [...new Set(Object.values(LIB_OPTS).flat())],
+  resume: ["claude", "codex", "gemini", "tool", "print", "help"],
   refile: ["from", "relink", "include-older", "dry-run", "across-shares", "help"],
 }
 
@@ -1727,6 +1781,7 @@ try {
   else if (cmd === "show") await cmdShow(need(rest[0], "<id>"))
   else if (cmd === "find" || cmd === "search") await cmdFind(rest)
   else if (cmd === "prompt") await (opt.procedure !== undefined ? cmdPromptProcedure(rest) : cmdPrompt(need(rest[0], "<id>")))
+  else if (cmd === "resume") await cmdResume(need(rest[0], "<id>"))
   else if (cmd === "go") await (opt.procedure !== undefined ? cmdGoProcedure(rest) : cmdGo(need(rest[0], "<id>")))
   else if (cmd === "procedures" || cmd === "procedure") await cmdProcedures(rest[0])
   else if (cmd === "library" || cmd === "lib") await cmdLibrary(rest[0], rest.slice(1))

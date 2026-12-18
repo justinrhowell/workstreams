@@ -242,6 +242,10 @@ test("ws go <id>: the cursor on the input slot, the workstream's folder and id, 
 
   // --resume picks up the tool's last session of this workstream.
   await store.appendLog("shop", { summary: "Checked the home page.", tool: "codex", session: "11111111-2222-3333-4444-555555555555" })
+  // Its transcript, found by session id (a note written mid-session records no path).
+  const day = path.join(process.env.CODEX_HOME, "sessions", "2026", "12", "18")
+  await fs.mkdir(day, { recursive: true })
+  await fs.writeFile(path.join(day, "rollout-2026-12-18T10-00-00-11111111-2222-3333-4444-555555555555.jsonl"), "{}\n")
   assert.equal(ws(["go", "shop", "--codex", "--resume"], { cwd: here, env: EDIT }).status, 0)
   got = await launched()
   assert.equal(got.tool, "codex")

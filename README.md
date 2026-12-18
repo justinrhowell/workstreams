@@ -4,14 +4,14 @@ Workstream state for people who run many Claude Code, Codex and Gemini CLI sessi
 
 A long piece of work (a client site, a migration, a research thread) spans dozens of sessions. What's still open tends to drift across memory notes, status docs and hand-written resume prompts. `ws` gives each workstream one place for:
 
-- **open items** with stable IDs (`AB-3`), and who each is waiting on
+- **open items** with stable IDs (`AB-3`), dated notes, who each is waiting on, and which come next
 - **decisions**, with the reasons and the rejected options, superseded rather than edited
 - **a session log**, one file per session, filled in automatically by hooks
 - **pointers** to the project's own docs, which ws reads rather than copies
 
 From those it builds a fresh resume prompt whenever you start a session. Everything is plain markdown on your machine. Nothing is sent anywhere unless you turn on the optional summarizer.
 
-![The ws board: workstreams in Active, Waiting, Parked and Done columns](docs/img/board.png)
+![The ws board: a Next list above workstreams in Active, Waiting, Parked and Done columns](docs/img/board.png)
 
 ## Quick start
 
@@ -31,9 +31,12 @@ Then create a workstream for a project folder and start working:
 ws new site --title "Acme site rebuild" --cwd ~/code/acme-site
 ws item add site "Fix the nav on mobile" --waiting "client: final copy"
 ws go site            # edit the resume prompt, then launch Claude Code in that folder
+ws resume site        # later: reopen the last session as it was, in the folder it was working in
 ```
 
-Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session that logs its notes to one workstream is filed under that one, whichever folder it started in (a folder several projects share, your home folder, another project's folder). Three things come before its notes: a workstream it was started for with `ws go`, a filing you made by hand, and a sync share's edge, which a note never crosses. The rest go to `ws inbox`.
+Already in a Claude Code session? Type `ws go site` as a message: it loads the same resume prompt and files the session under that workstream.
+
+Sessions that start in `~/code/acme-site` are told which workstream they're in and what's open. When they end, they're logged against it. Before you end or switch a session, `/park` (Claude Code) saves what it changed: it closes the items the session finished, adds what is left, and writes the note the next resume prompt shows. A session that logs its notes to one workstream is filed under that one, whichever folder it started in (a folder several projects share, your home folder, another project's folder). Three things come before its notes: a workstream it was started for with `ws go`, a filing you made by hand, and a sync share's edge, which a note never crosses. The rest go to `ws inbox`. Inbox sessions and summary drafts nobody looks at for 14 days leave their lists on their own; nothing a draft proposed is applied, and search still finds both.
 
 To find something later, `ws find` searches every workstream's items, decisions and session logs, plus the inbox:
 
@@ -43,12 +46,18 @@ ws find BG-3                # an item or decision ID finds that record first
 ws find hosting --current   # leave out closed items, superseded decisions and finished workstreams
 ```
 
+To decide what to work on, mark up to three items per workstream as next. Keep the maybes as ideas, which don't count as open work:
+
+```bash
+ws item next site S-1       # mark it; `ws item open` takes the mark off
+ws next                     # everything marked next, across workstreams (also at the top of the board)
+ws item idea site S-2       # keep it without counting it; `ws ideas` lists them
+ws item note site S-1 "Copy approved"   # progress, dated, under the item
+```
+
 To see who everything is waiting on, across workstreams:
 
 ```bash
-ws next                     # the items marked next, across workstreams
-ws item next site ST-3      # mark one (up to 3 per workstream); `idea` keeps it without counting it
-ws item note site ST-3 "Copy approved"   # progress, dated, under the item
 ws waiting --me             # what is waiting on you, oldest first
 ws waiting Lee              # what you are waiting on from Lee
 ws waiting                  # everyone, grouped by person
@@ -123,14 +132,14 @@ ws board              # http://127.0.0.1:3311
 
 A local web view of every workstream: columns by status, staleness, the inbox, summarizer proposals, and per-workstream detail. With groups in use, a row of buttons above the columns shows one group at a time, and a workstream's panel has a field for its group. The search box (press `/`) runs the same search as `ws find`, lists the matches and narrows the columns to workstreams with a match. It binds to 127.0.0.1 and has no login. It refuses requests from other web pages (cross-origin, DNS rebinding) and requests a typical proxy marks as coming from elsewhere, but headers can be forged, so a program that can reach the port could still get in; so keep it local: never expose it through a tunnel, proxy or `0.0.0.0`. `ws board --install` keeps it running in the background: a launchd agent on macOS, a systemd user unit on Linux.
 
-![A workstream opened on the board: open items, decisions and the resume prompt](docs/img/workstream.png)
+![A workstream opened on the board: copy the resume prompt, open items with notes and marks, ideas, decisions and sessions](docs/img/workstream.png)
 
 ## Parts
 
 | Part | Where | What it does |
 |---|---|---|
 | CLI | `ws/bin/ws.mjs` | `setup`, `new`, `ls`, `go`, `prompt`, `find`, `item`, `decide`, `log`, `groups`, `merge`, `inbox`, `review`, `stale`, `doctor`, `board`, … (`ws help`) |
-| Hooks | `ws hook claude\|codex\|gemini start\|end` | Start: tell the session what's open. End: log it, or put it in the inbox |
+| Hooks | `ws hook claude\|codex\|gemini start\|end`, `ws hook claude prompt` | Start: tell the session what's open. End: log it, or put it in the inbox. Prompt (Claude Code): answer a typed `ws go <id>` |
 | MCP server | `ws/mcp/server.mjs` | `ws_list`, `ws_show`, `ws_find`, `ws_next`, `ws_waiting`, `ws_compose`, `ws_item_*`, `ws_decide`, `ws_log`, `ws_set_status`, `ws_set_group`, `ws_merge`, `ws_inbox`, `ws_review`, `ws_review_act`, `ws_library_find`, `ws_library_get`, `ws_library_save`, `ws_library_rate` |
 | Prompt library | `ws/lib/library.mjs` | Saved prompts with versions, approved releases, includes, requirement checks, test runs and ratings in a SQLite database on this machine: `ws library`, `ws_library_find`/`_get`/`_save`/`_rate`, the board's Library tab |
 | `/park` skill | `ws/skills/park/SKILL.md` | Instructions an agent follows to save a session's changes to ws. `ws setup` adds it to Claude Code when it has none; point Codex or Gemini CLI at the file |

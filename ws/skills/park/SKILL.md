@@ -126,5 +126,5 @@ Parked <id>  [<status>, waiting on …]
   log     "<first sentence>"
   docs    STATUS.md: appended "Launch week"   (or: none)
   rule    "Run the image script before every deploy" → propose for the project's rules   (or: none)
-Resume with: ws go <id>   (or: ws prompt <id>)
+Resume with: ws resume <id>   (this session, as it was)   or: ws go <id>   (fresh start)
 ```

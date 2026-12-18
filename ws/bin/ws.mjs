@@ -460,6 +460,7 @@ async function cmdPromptProcedure(rest) {
 }
 
 async function cmdGo(id) {
+  if (opt.print) die(`--print goes with \`ws resume\`, not \`ws go\`.`)
   const tool = toolOpt()
   const { ws, tool: t, text } = await compose(id, { tool, inline: opt.inline })
   if (!LAUNCHABLE.includes(t)) die(`ws go can't launch ${t} yet. Run \`ws prompt ${id} --tool ${t}\` and paste the prompt, or use --tool claude|codex|gemini.`)
@@ -495,7 +496,10 @@ async function cmdResume(id) {
   const plan = await resumePlan(ws, tool)
   if (!plan) die(`${id} has no logged ${tool ? `${tool} ` : ""}session to resume. Start one with \`ws go ${id}\`.`)
   const where = (k) => `${k.session.slice(0, 8)}${k.host ? ` ran on ${k.host}` : ""}${k.ended ? ` (${fmtAge((Date.now() - Date.parse(k.ended)) / 36e5)} ago)` : ""}`
-  if (!plan.session) die(`${plan.skipped.looked === 1 ? `${id}'s last session ${where(plan.skipped)} has` : `None of ${id}'s last ${plan.skipped.looked} sessions (newest ${where(plan.skipped)}) has`} no transcript on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
+  if (!plan.session) {
+    const k = plan.skipped
+    die(`${k.looked === 1 ? `${id}'s last session ${where(k)} has no transcript` : `None of ${id}'s last ${k.looked} sessions (newest ${where(k)}) has a transcript`} on this machine, so it can't be resumed here. \`ws go ${id}\` starts fresh from its parked state.`)
+  }
   if (plan.skipped) {
     const n = plan.skipped.count
     console.error(`  ${n === 1 ? `The newest session ${where(plan.skipped)} has` : `The newest ${n} sessions (latest ${where(plan.skipped)}) have`} no transcript here. ${plan.session.slice(0, 8)} can be resumed, without ${n === 1 ? "that session's" : "their"} work in its history.`)

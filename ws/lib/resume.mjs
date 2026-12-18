@@ -74,17 +74,39 @@ export async function lastCwd(transcript) {
 // launched from, which names the transcript's project folder (~/.claude/projects/<slug>/).
 // The nearest folder at or above `dir` with that name is the launch folder. null when none
 // matches: the session was resumed somewhere else (it carries on there), or isn't Claude's.
-export function launchDir(dir, transcript) {
+// The slug maps every non-alphanumeric character to "-", so two folders can share one
+// (Projects/Howell, Projects-Howell): when the transcript's first folder is known, a match
+// must be that folder or contain it.
+export function launchDir(dir, transcript, first = null) {
   if (!dir || !transcript) return null
   const m = String(transcript).match(/\/projects\/([^/]+)\/[^/]+\.jsonl$/)
   if (!m) return null
   for (let d = dir; ; d = path.dirname(d)) {
-    if (claudeProjectSlug(d) === m[1]) return d
+    if (claudeProjectSlug(d) === m[1] && (!first || first === d || first.startsWith(d.endsWith(path.sep) ? d : d + path.sep))) return d
     if (path.dirname(d) === d) return null
   }
 }
 
 // The size on disk; null for a compressed transcript, whose size says little about its length.
+// The folder of the transcript's first turn: where the session was first launched.
+export async function firstCwd(transcript) {
+  if (!transcript || !/\.jsonl$/.test(transcript)) return null
+  let fh
+  try {
+    fh = await fs.open(transcript, "r")
+    const buf = Buffer.alloc(TAIL_BYTES)
+    const { bytesRead } = await fh.read(buf, 0, TAIL_BYTES, 0)
+    const lines = buf.subarray(0, bytesRead).toString("utf-8").split("\n")
+    if (bytesRead === TAIL_BYTES) lines.pop() // may be cut off
+    for (const l of lines) { const d = l.trim() && turnCwd(l); if (d) return d }
+    return null
+  } catch {
+    return null
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
 export function transcriptBytes(transcript) {
   if (!transcript || /\.(zst|gz)$/.test(String(transcript))) return null
   try { return statSync(expand(String(transcript))).size } catch { return null }
@@ -127,11 +149,11 @@ export async function resumePlan(ws, tool) {
   // Codex records the folder it was started in, not a wandering shell, so only Claude's settle.
   const settle = (dir) => (t === "claude" && dir && home && (dir === home || dir.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) ? home : dir)
   const last = await lastCwd(transcript)
-  const launched = launchDir(last, transcript)
+  const launched = launchDir(last, transcript, await firstCwd(transcript))
   // A matched launch folder is exact; a Claude session resumed elsewhere settles.
   const fromTranscript = launched || settle(last)
   const logged = log.cwd && existsSync(expand(log.cwd)) ? settle(expand(log.cwd)) : null
-  const cwd = fromTranscript || logged || home || process.cwd()
+  const cwd = fromTranscript || logged || (home && existsSync(home) ? home : process.cwd())
   const ended = Date.parse(log.ended)
   const ageH = Number.isNaN(ended) ? null : (Date.now() - ended) / 36e5
   const bytes = transcriptBytes(transcript)

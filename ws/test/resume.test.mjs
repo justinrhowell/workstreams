@@ -169,6 +169,9 @@ test("launchDir walks up to the folder a Claude session was launched from", () =
   assert.equal(launchDir("/Users/me/elsewhere", t("/Users/me/Projects/Howell")), null)
   assert.equal(launchDir("/a/b", "/x/rollout-1.jsonl"), null)
   assert.equal(launchDir(null, t("/a")), null)
+  // Projects-Howell and Projects/Howell share a slug: with the first folder known, only it matches.
+  assert.equal(launchDir("/Users/me/Projects-Howell/app", t("/Users/me/Projects/Howell"), "/Users/me/Projects/Howell"), null)
+  assert.equal(launchDir("/Users/me/Projects/Howell/app", t("/Users/me/Projects/Howell"), "/Users/me/Projects/Howell"), "/Users/me/Projects/Howell")
 })
 
 test("a session with no transcript on this machine is skipped, and named", async () => {
@@ -237,4 +240,18 @@ test("Codex review r2: a session's older note with the path, Codex folders kept,
   const { transcriptBytes } = await import("../lib/resume.mjs")
   const z = path.join(tmp, "big.jsonl.zst"); await fs.writeFile(z, "x")
   assert.equal(transcriptBytes(z), null)
+})
+
+test("CodeRabbit on #52: --print only with resume, plural wording, a missing workstream folder", async () => {
+  const g = ws(["go", "site", "--print"])
+  assert.notEqual(g.status, 0)
+  assert.match(g.stderr, /--print goes with `ws resume`/)
+  await store.createWorkstream("many", { title: "Many", cwd: home })
+  for (const s of ["e1", "e2"]) await store.appendLog("many", { session: `${s}eeeeee-0000`, tool: "claude", host: "spark", transcript: path.join(tmp, `${s}.jsonl`), ended: hoursAgo(1), summary: "x" })
+  const r = ws(["resume", "many"])
+  assert.match(r.stderr, /None of many's last 2 sessions \(newest .*\) has a transcript on this machine, so it can't/)
+  // The workstream's folder is gone and nothing else names one: the current folder, not ENOENT.
+  await store.createWorkstream("nohome", { title: "No home", cwd: path.join(tmp, "deleted") })
+  await store.appendLog("nohome", { session: "f0f0f0f0-0000", tool: "claude", transcript: plain, ended: hoursAgo(1), summary: "x" })
+  assert.equal((await resumePlan(await store.getWorkstream("nohome"))).cwd, process.cwd())
 })

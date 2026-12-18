@@ -190,3 +190,16 @@ test("a session with no transcript on this machine is skipped, and named", async
   assert.match(g.stderr, /no transcript on this machine.*ws go gone/)
   assert.equal((await resumePlan(await store.getWorkstream("gone"))).session, null)
 })
+
+test("a note written mid-session (no transcript path) finds the transcript by session id", async () => {
+  const launchedFrom = path.join(tmp, "launch")
+  await fs.mkdir(path.join(launchedFrom, "deep"), { recursive: true })
+  const proj = path.join(process.env.CLAUDE_CONFIG_DIR, "projects", launchedFrom.replace(/[^A-Za-z0-9]/g, "-"))
+  await fs.mkdir(proj, { recursive: true })
+  await fs.writeFile(path.join(proj, "88888888-bbbb.jsonl"), JSON.stringify({ cwd: path.join(launchedFrom, "deep") }) + "\n")
+  await store.createWorkstream("mid", { title: "Mid", cwd: home })
+  await store.appendLog("mid", { session: "88888888-bbbb", tool: "claude", cwd: path.join(launchedFrom, "deep"), ended: hoursAgo(1), summary: "Parked mid-session." })
+  const p = await resumePlan(await store.getWorkstream("mid"))
+  assert.equal(p.session, "88888888-bbbb")
+  assert.equal(p.cwd, launchedFrom) // the launch folder, not the subfolder the shell was in
+})

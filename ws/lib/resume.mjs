@@ -4,6 +4,8 @@ import { promises as fs, existsSync, statSync } from "node:fs"
 import path from "node:path"
 import { expand } from "./store.mjs"
 import { claudeProjectSlug } from "./compose.mjs"
+import { resolveTranscript } from "./transcript.mjs"
+import { findTranscript } from "./summarize.mjs"
 
 // Past either of these, ws suggests a fresh `ws go` (park already saved the state).
 export const STALE_H = 12
@@ -84,34 +86,50 @@ export function transcriptBytes(transcript) {
   try { return transcript ? statSync(expand(String(transcript))).size : null } catch { return null }
 }
 
-// Whether this machine has the session's transcript: one logged on another machine, or one
-// whose transcript was cleaned up, can't be resumed here.
-export const isLocal = (l) => !!l.transcript && existsSync(expand(String(l.transcript)))
+// The session's transcript on this machine, or null: one logged on another machine, or cleaned
+// up, can't be resumed here. Notes written mid-session (/park) don't record the path, so it is
+// looked up by session id; a Codex transcript may since be compressed or archived.
+export async function localTranscript(l) {
+  if (l.transcript) {
+    const f = await resolveTranscript(expand(String(l.transcript)))
+    if (f) return f
+  }
+  return findTranscript(l.tool || "claude", l.session)
+}
 
-// Everything a resume needs, or null when there is no session to resume here. `skipped` is the
-// newest session when it can't be resumed on this machine (a later one was taken instead, or
-// none was).
+// Everything a resume needs, or null when the workstream has no logged session. `session` is
+// null when none has a transcript here; `skipped` names the newest when it was passed over.
 export async function resumePlan(ws, tool) {
-  const newest = lastSession(ws.logs || [], tool)
+  const logs = (ws.logs || []).filter((l) => l.session && (!tool || (l.tool || "claude") === tool))
+  const newest = logs.at(-1)
   if (!newest) return null
-  const log = isLocal(newest) ? newest : lastSession((ws.logs || []).filter(isLocal), tool)
-  const skipped = log === newest ? null : { session: newest.session, host: newest.host || null, ended: newest.ended }
+  let log = null, transcript = null
+  const seen = new Set()
+  for (const l of [...logs].reverse()) {
+    if (seen.has(l.session)) continue
+    seen.add(l.session)
+    if (seen.size > 10) break // older than that isn't worth the lookups
+    if ((transcript = await localTranscript(l))) { log = l; break }
+  }
+  const skipped = log && log.session === newest.session ? null : { session: newest.session, host: newest.host || null, ended: newest.ended }
   if (!log) return { session: null, skipped }
+  // The newest note of the chosen session (a session parked several times has several).
+  log = logs.filter((l) => l.session === log.session).at(-1)
   const t = log.tool || "claude"
   const home = ws.cwd ? expand(ws.cwd) : null
   // The shell wanders into subfolders during a session; anywhere inside the workstream's folder
   // resumes from that folder, as `ws go` starts there. A folder outside it is where the session
   // really ran (started or resumed elsewhere), so it stays.
   const settle = (dir) => (dir && home && (dir === home || dir.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) ? home : dir)
-  const last = await lastCwd(log.transcript)
-  const launched = launchDir(last, log.transcript)
+  const last = await lastCwd(transcript)
+  const launched = launchDir(last, transcript)
   // A matched launch folder is exact; anything else (Codex, a session resumed elsewhere) settles.
   const fromTranscript = launched || settle(last)
   const logged = log.cwd && existsSync(expand(log.cwd)) ? settle(expand(log.cwd)) : null
   const cwd = fromTranscript || logged || home || process.cwd()
   const ended = Date.parse(log.ended)
   const ageH = Number.isNaN(ended) ? null : (Date.now() - ended) / 36e5
-  const bytes = transcriptBytes(log.transcript)
+  const bytes = transcriptBytes(transcript)
   const why = []
   if (ageH != null && ageH >= STALE_H) why.push(`last worked on ${fmtAge(ageH)} ago`)
   if (bytes != null && bytes >= BIG_BYTES) why.push(`its transcript is ${fmtBytes(bytes)}`)

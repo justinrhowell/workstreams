@@ -478,6 +478,7 @@ async function cmdGo(id) {
     const fresh = plan?.session && !plan.skipped && plan.ageH != null && plan.ageH < RESUME_WINDOW_H
     // A session resumed from another folder carries on there, so start it where it was working.
     if (fresh) { resumeId = plan.session; cwd = plan.cwd }
+    else if (plan && !plan.session) console.error(dim(`No ${t} session of ${id} has a transcript on this machine; starting fresh.`))
     else console.error(dim(`No ${t} session in the last ${RESUME_WINDOW_H}h; starting fresh.${plan?.session ? ` (\`ws resume ${id}\` reopens the one from ${fmtAge(plan.ageH ?? 0)} ago.)` : ""}`))
   }
   const argv = launchArgv(t, edited, { resumeId, title: ws.title })

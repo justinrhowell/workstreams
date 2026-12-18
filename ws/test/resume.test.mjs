@@ -13,7 +13,7 @@ const tmp = await mkTmp("ws-resume-")
 process.env.WS_ROOT = path.join(tmp, "root")
 process.env.WS_NO_SPAWN = "1"
 const store = await import("../lib/store.mjs")
-const { lastCwd, lastSession, resumePlan, resumeArgv, BIG_BYTES } = await import("../lib/resume.mjs")
+const { lastCwd, lastSession, resumePlan, resumeArgv, launchDir, BIG_BYTES } = await import("../lib/resume.mjs")
 
 const BIN = fileURLToPath(new URL("../bin/ws.mjs", import.meta.url))
 const bin = path.join(tmp, "bin"), seen = path.join(tmp, "launched.json")
@@ -35,7 +35,6 @@ const tr = path.join(tmp, "s1.jsonl")
 await fs.writeFile(tr, [
   JSON.stringify({ type: "user", cwd: started }),
   JSON.stringify({ type: "assistant", cwd: moved }),
-  JSON.stringify({ type: "user", cwd: path.join(tmp, "gone") }), // since deleted: skipped
 ].join("\n") + "\n")
 
 await store.createWorkstream("site", { title: "Site", cwd: home })
@@ -47,10 +46,22 @@ await store.appendLog("old", { session: "33333333-cccc", tool: "codex", cwd: sta
 await store.createWorkstream("none", { title: "None", cwd: home })
 await store.appendLog("none", { summary: "A note with no session." })
 
-test("lastCwd takes the last folder in the transcript that still exists", async () => {
+test("lastCwd takes the last turn's folder, and only a turn's", async () => {
   assert.equal(await lastCwd(tr), moved)
   assert.equal(await lastCwd(path.join(tmp, "missing.jsonl")), null)
   assert.equal(await lastCwd(undefined), null)
+  const t = async (name, lines) => { const f = path.join(tmp, name); await fs.writeFile(f, lines.join("\n") + "\n"); return lastCwd(f) }
+  // A tool call's own cwd, last in the file, doesn't count.
+  assert.equal(await t("tool.jsonl", [JSON.stringify({ type: "user", cwd: moved }), JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", input: { cwd: started } }] } })]), moved)
+  // Codex: payload.cwd on turn_context; a command's cwd elsewhere doesn't count.
+  assert.equal(await t("codex.jsonl", [JSON.stringify({ type: "session_meta", payload: { cwd: started } }), JSON.stringify({ type: "turn_context", payload: { cwd: moved } }), JSON.stringify({ type: "response_item", payload: { cwd: started } })]), moved)
+  // The last turn's folder is gone: null (the caller uses the log's), not an earlier folder.
+  assert.equal(await t("gone.jsonl", [JSON.stringify({ cwd: moved }), JSON.stringify({ cwd: path.join(tmp, "gone") })]), null)
+  // A last record bigger than one read window, with multibyte text across the window's edge.
+  assert.equal(await t("big.jsonl", [JSON.stringify({ cwd: started }), JSON.stringify({ type: "x", text: "é".repeat(400 * 1024) }), JSON.stringify({ cwd: moved, text: "ü".repeat(300 * 1024) })]), moved)
+  // Compressed transcripts aren't read.
+  const z = path.join(tmp, "s.jsonl.zst"); await fs.writeFile(z, "x")
+  assert.equal(await lastCwd(z), null)
 })
 
 test("lastSession picks the newest session, by tool when asked", async () => {
@@ -71,6 +82,19 @@ test("resumePlan: folder from transcript, then log, then workstream; hints past 
   assert.match(b.freshHint.join(), /30h ago/)
   assert.ok(BIG_BYTES >= 50 * 1024 * 1024)
   assert.equal(await resumePlan(await store.getWorkstream("none")), null)
+})
+
+test("resumePlan: a subfolder of the workstream's folder resumes from the workstream's folder", async () => {
+  const sub = path.join(home, "images", "boards"), sib = home + "-other"
+  await fs.mkdir(sub, { recursive: true }); await fs.mkdir(sib, { recursive: true })
+  const f = path.join(tmp, "sub.jsonl")
+  await store.createWorkstream("subs", { title: "Subs", cwd: home })
+  await store.appendLog("subs", { session: "44444444-dddd", tool: "claude", transcript: f, cwd: sub, ended: hoursAgo(1), summary: "x" })
+  await fs.writeFile(f, JSON.stringify({ cwd: sub }) + "\n")
+  assert.equal((await resumePlan(await store.getWorkstream("subs"))).cwd, home)
+  // A folder whose name only starts with the workstream's is outside it.
+  await fs.writeFile(f, JSON.stringify({ cwd: sib }) + "\n")
+  assert.equal((await resumePlan(await store.getWorkstream("subs"))).cwd, sib)
 })
 
 test("resumeArgv adds no prompt", () => {
@@ -131,4 +155,15 @@ test("ws go --resume starts a recent session in its last folder, and names ws re
   assert.equal(l.argv[0], "-n")
   assert.equal(l.cwd, await fs.realpath(home))
   assert.match(r.stderr, /`ws resume old` reopens the one from 30h ago/)
+})
+
+test("launchDir walks up to the folder a Claude session was launched from", () => {
+  const slug = (d) => d.replace(/[^A-Za-z0-9]/g, "-")
+  const t = (launched) => `/Users/me/.claude/projects/${slug(launched)}/abc.jsonl`
+  assert.equal(launchDir("/Users/me/Projects/Howell/images/boards", t("/Users/me/Projects/Howell")), "/Users/me/Projects/Howell")
+  assert.equal(launchDir("/Users/me/Projects/Howell", t("/Users/me/Projects/Howell")), "/Users/me/Projects/Howell")
+  // Resumed from an unrelated folder, or not a Claude transcript: no match.
+  assert.equal(launchDir("/Users/me/elsewhere", t("/Users/me/Projects/Howell")), null)
+  assert.equal(launchDir("/a/b", "/x/rollout-1.jsonl"), null)
+  assert.equal(launchDir(null, t("/a")), null)
 })

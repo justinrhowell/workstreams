@@ -44,12 +44,12 @@ const HELP = `ws: workstream state for Claude Code, Codex and Gemini CLI   (data
   ws prompt <id> [--tool codex] [--inline] [--no-copy]
                                    print the resume prompt and copy it to the clipboard
   ws go <id> [--claude|--codex|--gemini] [--resume]
+                                   edit the prompt (fill the input slot), then launch in cwd
                                    (--resume: the last session if it ended in the last 12h, with the prompt added)
   ws resume <id> [--claude|--codex|--gemini] [--print]
                                    reopen the workstream's last session as it was, however old, in the folder it
-                                   was last working in; says when a fresh ws go would serve better.
+                                   runs from; says when a fresh ws go would serve better.
                                    --print shows the command instead of running it
-                                   edit the prompt (fill the input slot), then launch in cwd
   ws procedures [NAME] [--json]    the procedures (reusable instructions any workstream can name); NAME prints one
   ws go --procedure NAME [var=value…] [--claude|--codex|--gemini]
   ws prompt --procedure NAME [var=value…] [--no-copy]

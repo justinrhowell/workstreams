@@ -2,18 +2,9 @@
 
 All notable changes to ws. Versions follow [semantic versioning](https://semver.org); until 1.0, minor versions may change behaviour.
 
-## Unreleased
+## 0.8.0 — 2026-12-18
 
-### Added
-- **`ws resume <id>`** reopens the workstream's last session as it was, however long ago it ended, for the park, exit, resume way of working. It starts in the folder the session runs from (for Claude, the one it was launched from, read from its transcript), shows how old and how big it is with the first sentence of its last note, and when it is 12 hours old or its transcript is 50 MB or more, says `ws go <id>` would start fresh from the parked state and asks before resuming. Sessions whose transcript isn't on this machine (run on another machine, or cleaned up) are skipped and named. `--print` shows the command instead of running it.
-- `/park` ends with both commands: `ws resume <id>` for this session and `ws go <id>` for a fresh start.
-
-### Changed
-- `ws go --resume` starts the session in the folder it runs from instead of always the workstream's folder, and when the last session is older than 12 hours, names `ws resume <id>` to reopen it.
-
-## 0.8.0 — 2026-12-11
-
-Open items that say what to do next, sessions you can tie to a workstream by typing `ws go <id>` in chat, and a prompt library.
+Open items that say what to do next, sessions you can tie to a workstream by typing `ws go <id>` in chat, `ws resume` for parked sessions, and a prompt library.
 
 **Upgrading:**
 - Run `ws setup` once: it adds the hook behind typed `ws go`. Then run `ws board --rebuild` if you keep the board running, and restart open agent sessions.
@@ -22,6 +13,8 @@ Open items that say what to do next, sessions you can tie to a workstream by typ
 - The library needs Node 22.13 or newer (`node:sqlite`). The first library command after this release upgrades `library/prompts.db` to schema 2, which an older ws refuses to open; copy the file first if you may roll back. Everything else still runs on any Node 22. Restart open agent sessions to load the new MCP tools, and rebuild the board (`ws board --rebuild`).
 
 ### Added
+- **`ws resume <id>`** reopens the workstream's last session as it was, however long ago it ended, for the park, exit, resume way of working. It starts in the folder the session runs from (for Claude, the one it was launched from, read from its transcript), shows how old and how big it is with the first sentence of its last note, and when it is 12 hours old or its transcript is 50 MB or more, says `ws go <id>` would start fresh from the parked state and asks before resuming. Sessions whose transcript isn't on this machine (run on another machine, or cleaned up) are skipped and named. `--print` shows the command instead of running it.
+- `/park` ends with both commands: `ws resume <id>` for this session and `ws go <id>` for a fresh start.
 - **What to do next.** Mark up to three items per workstream `next`; `ws next`, the `ws_next` MCP tool and a list at the top of the board show them across workstreams. They come first in resume prompts and the start note.
 - **Ideas.** `ws item idea` keeps an item without counting it as open work: it leaves the counts, `ws waiting`, resume prompts and the start note. `ws ideas` lists them and search finds them.
 - **Notes on items.** `ws item note <id> <ITEM> "…"` adds a dated line under an item, and `ws item show` prints it whole. The board shows and adds notes too.
@@ -41,6 +34,7 @@ Open items that say what to do next, sessions you can tie to a workstream by typ
 - `ws sync` keeps `library/` on each machine through the clone's `.git/info/exclude` and its own checks. The synced `.gitignore` is unchanged, so machines on 0.7 keep syncing. Use `ws library export`/`import` to move prompts between machines.
 
 ### Changed
+- `ws go --resume` starts the session in the folder it runs from instead of always the workstream's folder, and when the last session is older than 12 hours, names `ws resume <id>` to reopen it.
 - **Short titles.** An item's text is its title, up to 200 characters. A longer one is cut where a sentence ends and the rest is kept as a note. Items written before are not rewritten; lists show them cut short and say how much more there is.
 - **Shorter tool answers.** `ws_show` lists titles, with `items: ["…"]` for some items whole and `full: true` for everything. `ws_waiting` lists 15 items per person unless `limit` says otherwise.
 - **Old drafts and inbox sessions clear themselves.** A draft nobody reviewed in 14 days lapses: its summary goes into the session's log marked as not reviewed (it never reaches a resume prompt), and nothing it proposed is applied, though search still finds it. Inbox sessions older than that leave the list; `ws inbox --all` shows them.

@@ -516,6 +516,7 @@ async function cmdResume(id) {
     console.log(`cd ${shq(plan.cwd)} && WS_ID=${id} ${plan.tool} ${argv.map(shq).join(" ")}`)
     return
   }
+  if (parkedTab(plan.session)) return
   console.error(dim(`→ resume ${plan.tool} ${plan.session.slice(0, 8)}${facts ? ` (${facts})` : ""} in ${store.tildify(plan.cwd)}`))
   if (first) console.error(dim(`  last: ${first.length > 140 ? first.slice(0, 137) + "…" : first}`))
   if (plan.freshHint.length) {
@@ -526,6 +527,17 @@ async function cmdResume(id) {
     }
   }
   launch(plan.tool, argv, plan.cwd, { ...process.env, WS_ID: id })
+}
+
+// In cmux, a session still open in a tab parked with /park is brought back instead of opened twice.
+// Uses the park skill's cmux-tab script when it is installed; anything else falls through to a launch.
+function parkedTab(session) {
+  const script = path.join(os.homedir(), ".claude/skills/park/scripts/cmux-tab")
+  if (!process.env.CMUX_SURFACE_ID || !existsSync(script)) return false
+  const r = spawnSync(script, ["find", session, "--bring"], { encoding: "utf8", timeout: 15000 })
+  if (r.status !== 0) return false
+  console.error((r.stdout || "").trim())
+  return true
 }
 
 // A shell word, quoted only when it needs to be.

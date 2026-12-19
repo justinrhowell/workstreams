@@ -2,6 +2,11 @@
 
 All notable changes to ws. Versions follow [semantic versioning](https://semver.org); until 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Changed
+- `ws resume` in cmux: when the session is still open in a tab parked with `/park`, it brings that tab back instead of starting a second copy. Uses the park skill's `cmux-tab find --bring`; without it nothing changes.
+
 ## 0.8.0 — 2026-12-18
 
 Open items that say what to do next, sessions you can tie to a workstream by typing `ws go <id>` in chat, `ws resume` for parked sessions, and a prompt library.
